@@ -1,0 +1,48 @@
+# Contributing to react-native-dectog
+
+Thanks for helping. The SDK is one of several on one contract, so a change usually touches more
+than this repository; this file says where.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/Dectog.ts` | The SDK: initialization, links, the install registration, claims, events, consent, link management |
+| `src/internal/` | The pieces the SDK is built from: request signing (`sha256.ts`, `signature.ts`), URL reading and link rules (`uri.ts`, `urlParser.ts`, `linkFilter.ts`, `linkDeduper.ts`), the install sentinel, the event queue, the store referrers, the native module wrapper |
+| `src/models/` | The server's JSON as typed objects |
+| `src/navigation.ts`, `src/PasteButton.tsx` | Screen tracking for React Navigation and Expo Router; the iOS paste button |
+| `ios/DectogModule.swift`, `android/src/main/java/app/dectog/reactnative/` | The Expo module: maps the module's functions onto the shared native reads |
+| `ios/Shared/`, `android/src/main/java/app/dectog/core/`, `ios/PrivacyInfo.xcprivacy` | **Copied from flutter_dectog by `tool/sync_shared.sh`; do not edit here** |
+| `plugin/src/` | The Expo config plugin |
+| `test/` | Jest: the SDK end to end with the native module and the network faked (`harness.ts`), the shared fixtures (`fixtures/`, also copied by the sync script) |
+| `example/` | An Expo app with every flow |
+| `doc/api-reference.md` | The API reference; `npm run llms` regenerates `llms.txt` from it |
+
+## Commands
+
+```sh
+npm ci
+npm test
+npm run typecheck
+npm run sync:check        # needs ../dectog and ../flutter_dectog checked out next to this repo
+npm run llms -- --check
+cd example && npx expo prebuild && npx expo run:android   # or run:ios; a device or emulator
+```
+
+## Rules
+
+- **The wire contract lives in the server repo.** Request and response shapes follow
+  `docs/API_CONTRACT.md` in DecTog/dectog; a change on one side ships with the other. The golden
+  fixtures under `test/fixtures/wire/` come from the server, never from here.
+- **The native reads are shared as source.** Change them in flutter_dectog (they are
+  framework-free there too), then `npm run sync`. CI fails when the copies differ.
+- **Behaviour matches the Flutter SDK.** A behaviour change lands in both SDKs, with a test in each.
+- **What the SDK collects** respects `setEnabled(false)` and `DectogConfig.collect`, and is
+  declared in the privacy manifest and the disclosure table in `doc/api-reference.md`.
+- A defect fix starts with a failing test.
+- Comments, TSDoc and test names say what and why in words, without plan item ids (`P2.12`),
+  decision or review ids: the typings and editor hovers show them to people who cannot look them up.
+- Pre-release: the public API may change without deprecations until the first npm release. Never
+  publish to npm without being asked.
+
+Contributions are accepted under the repository's MIT license (inbound = outbound).

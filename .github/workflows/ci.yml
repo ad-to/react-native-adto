@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned by commit SHA; the comment names the release. The Ubuntu
+# image is pinned too: ubuntu-latest moves to 26.04 from 2026-10-19
+# (actions/runner-images#14748).
+jobs:
+  js:
+    name: Typecheck, test, build, pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run typecheck
+      # Includes test/llms.test.ts (llms.txt is current) and the public-API tripwire.
+      - run: npm test
+      - run: npm run build
+      - run: npm pack --dry-run
+      # The package ships no runtime dependency; the audit covers the toolchain.
+      - run: npm audit --audit-level=critical
+
+  shared:
+    name: Shared fixtures and native files match the originals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The originals live in DecTog/dectog and DecTog/flutter_dectog. While those
+    # repositories are private, reading them needs DECTOG_REPOS_TOKEN.
+    env:
+      TOKEN: ${{ secrets.DECTOG_REPOS_TOKEN }}
+    steps:
+      # Without the checkout's own token in .git/config, which git ls-remote
+      # would send instead of DECTOG_REPOS_TOKEN.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Work that spans the repos lands on one branch name in each (the
+      # `improvements` pull requests), so compare with the originals on this
+      # branch when they have it, else with their default branch.
+      - name: Check out the originals
+        if: env.TOKEN != ''
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          for repo in dectog flutter_dectog; do
+            url="https://x-access-token:${TOKEN}@github.com/DecTog/$repo.git"
+            # --exit-code answers 2 when the branch is missing; anything else
+            # (no access, no network) fails the job.
+            if git ls-remote --exit-code --heads "$url" "$BRANCH" >/dev/null; then
+              git clone --depth 1 --branch "$BRANCH" "$url" "../$repo"
+            elif [ $? -eq 2 ]; then
+              git clone --depth 1 "$url" "../$repo"
+            else
+              exit 1
+            fi
+            echo "$repo: $(git -C "../$repo" rev-parse --abbrev-ref HEAD) $(git -C "../$repo" rev-parse --short HEAD)"
+          done
+      - name: Compare
+        if: env.TOKEN != ''
+        run: bash tool/sync_shared.sh --check
+      - name: Skipped
+        if: env.TOKEN == ''
+        run: echo "::warning::DECTOG_REPOS_TOKEN is not set; the shared files were not compared."
+
+  android:
+    name: Android build (module Kotlin via the example)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci && npm run build
+      - run: npm ci
+        working-directory: example
+      # The config plugin writes the App Links intent filter; prebuild runs it.
+      - run: npx expo prebuild --platform android --no-install
+        working-directory: example
+        env:
+          DECTOG_USERNAME: acme
+      - run: grep -q 'android:host="acme.dectog.com"' app/src/main/AndroidManifest.xml
+        working-directory: example/android
+      - run: ./gradlew :app:assembleDebug --console=plain
+        working-directory: example/android
+
+  ios:
+    name: iOS build (module Swift via the example)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build
+      - run: npm ci
+        working-directory: example
+      - run: npx expo prebuild --platform ios
+        working-directory: example
+        env:
+          DECTOG_USERNAME: acme
+      - run: /usr/libexec/PlistBuddy -c "Print :com.apple.developer.associated-domains" ios/DecTogExample/DecTogExample.entitlements | grep -q applinks:acme.dectog.com
+        working-directory: example
+      - name: Build for the simulator
+        working-directory: example/ios
+        run: >
+          xcodebuild -workspace DecTogExample.xcworkspace -scheme DecTogExample -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

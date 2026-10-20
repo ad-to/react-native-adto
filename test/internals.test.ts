@@ -1,0 +1,325 @@
+import { iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from '../src/internal/environment';
+import { classifyInstallState } from '../src/internal/installClassifier';
+import { LinkDeduper } from '../src/internal/linkDeduper';
+import { isSensitiveUrl } from '../src/internal/linkFilter';
+import { PasteboardGate } from '../src/internal/pasteboardGate';
+import { noReferrer, pickWinner, readInstallReferrer, storeReferrerFrom } from '../src/internal/referrers';
+import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEventBatch } from '../src/internal/retryPolicy';
+import { screenParams } from '../src/internal/screenParams';
+import { parseUri } from '../src/internal/uri';
+import { clickParamsFromUri, makeLinkClick } from '../src/models/click';
+
+const uri = (s: string) => parseUri(s)!;
+
+describe('parseUri', () => {
+  it('lowercases scheme and host, splits off the port, decodes path and query', () => {
+    const u = uri('HTTPS://Demo.DecTog.com:8443/a%20b/c?x=1&y=a+b&y=2&e=%41&flag#frag');
+    expect(u).toMatchObject({ scheme: 'https', host: 'demo.dectog.com', port: 8443, fragment: 'frag' });
+    expect(u.pathSegments).toEqual(['a b', 'c']);
+    expect(u.queryParameters).toEqual({ x: '1', y: '2', e: 'A', flag: '' });
+    expect(u.queryParametersAll.y).toEqual(['a b', '2']);
+  });
+
+  it('reads a query right after the authority, and a bare trailing slash as no segment', () => {
+    expect(uri('https://localhost:3000?user=demo/welcome').queryParameters.user).toBe('demo/welcome');
+    expect(uri('https://go.brand.app/').pathSegments).toEqual([]);
+    expect(uri('https://x.com/welcome/').pathSegments).toEqual(['welcome', '']);
+  });
+
+  it('survives a stray percent sign', () => {
+    expect(uri('https://x.com/?q=100%&r=%41').queryParameters).toEqual({ q: '100%', r: 'A' });
+  });
+});
+
+describe('sensitive URLs (auth callbacks) are never links', () => {
+  it.each([
+    'fb1234567890://authorize#access_token=x',
+    'com.googleusercontent.apps.123-abc:/oauth2redirect?code=1',
+    'myapp://cb?id_token=abc',
+    'https://demo.dectog.com/x#access_token=abc',
+    'twitterkit-abc://callback',
+  ])('%s', (s) => expect(isSensitiveUrl(uri(s))).toBe(true));
+
+  it('a DecTog link is not', () => expect(isSensitiveUrl(uri('https://demo.dectog.com/spring?utm_source=x'))).toBe(false));
+});
+
+describe('the link deduper', () => {
+  it('consumes the cold-start URL once per process and folds echoes inside 10 s', () => {
+    const d = new LinkDeduper();
+    expect(d.shouldProcess('a', true, 0)).toBe(true);
+    expect(d.shouldProcess('a', false, 5_000)).toBe(false);
+    expect(d.shouldProcess('a', true, 60_000)).toBe(false);
+    expect(d.shouldProcess('b', false, 0)).toBe(true);
+    expect(d.shouldProcess('b', false, 9_000)).toBe(false);
+    expect(d.shouldProcess('b', false, 20_000)).toBe(true);
+  });
+});
+
+describe('the retry policy', () => {
+  it('retries network errors, 408, 429 and 5xx now; other 4xx next launch', () => {
+    expect([null, 408, 429, 500, 503].map(installRetryDecision)).toEqual(['retryNow', 'retryNow', 'retryNow', 'retryNow', 'retryNow']);
+    expect([400, 401, 404, 413].map(installRetryDecision)).toEqual(['retryLater', 'retryLater', 'retryLater', 'retryLater']);
+    expect(installRetryDecision(201)).toBe('done');
+  });
+
+  it('drops event batches on a 4xx other than 401, 408 and 429', () => {
+    expect([400, 404, 413, 422].every(shouldDropEventBatch)).toBe(true);
+    expect([401, 408, 429, 500, 200].some(shouldDropEventBatch)).toBe(false);
+  });
+
+  it('backs off exponentially with jitter, capped', () => {
+    expect(backoffDelayMs(1, 1000, 60_000, () => 0)).toBe(500);
+    expect(backoffDelayMs(3, 1000, 60_000, () => 0.999)).toBeLessThan(4000);
+    expect(backoffDelayMs(30, 1000, 60_000, () => 0.999)).toBe(60_000);
+  });
+
+  it('reads Retry-After as seconds or an HTTP date', () => {
+    const now = Date.UTC(2026, 9, 15, 8, 0, 0);
+    expect(parseRetryAfterMs('7', now)).toBe(7000);
+    expect(parseRetryAfterMs('Thu, 15 Oct 2026 08:00:30 GMT', now)).toBe(30_000);
+    expect(parseRetryAfterMs('Thu, 15 Oct 2026 07:00:00 GMT', now)).toBe(0);
+    expect(parseRetryAfterMs('soon', now)).toBeNull();
+    expect(parseRetryAfterMs(null, now)).toBeNull();
+  });
+});
+
+describe('install classification', () => {
+  const day = 86_400_000;
+  it('Android: an update a day after the first install', () => {
+    expect(classifyInstallState({ isAndroid: true, firstInstallTs: 0, lastUpdateTs: 2 * day })).toBe('update');
+    expect(classifyInstallState({ isAndroid: true, firstInstallTs: 0, lastUpdateTs: 1000 })).toBe('install');
+    expect(classifyInstallState({ isAndroid: true, firstInstallTs: null, lastUpdateTs: 1000 })).toBeNull();
+  });
+  it('iOS: a Keychain date older than the container is a reinstall; a newer binary an update', () => {
+    expect(classifyInstallState({ isAndroid: false, keychainFirstInstallTs: 0, documentsCtimeTs: 3 * day })).toBe('reinstall');
+    expect(classifyInstallState({ isAndroid: false, executableCtimeTs: 5 * day, libraryCtimeTs: 0 })).toBe('update');
+    expect(classifyInstallState({ isAndroid: false, executableCtimeTs: 1000, libraryCtimeTs: 0 })).toBe('install');
+    expect(classifyInstallState({ isAndroid: false, documentsCtimeTs: 5 })).toBe('install');
+    expect(classifyInstallState({ isAndroid: false })).toBeNull();
+  });
+});
+
+describe('the pasteboard gate', () => {
+  it('sends only links that name a click or a link', () => {
+    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x?dtg_click=abc')).toBe(true);
+    expect(PasteboardGate.carriesClickTag('myapp://p?a=1&dtg_l=demo/x')).toBe(true);
+    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x')).toBe(false);
+    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x?dtg_click=')).toBe(false);
+  });
+
+  it('clears only what it read, after the credit', async () => {
+    let count = 5;
+    let cleared = 0;
+    const gate = new PasteboardGate(
+      async () => count,
+      async () => (cleared++, count++, true), // clearing is a change, as on the real pasteboards
+    );
+    const before = await gate.remember();
+    count = 6; // the user copied something since
+    expect(await gate.clearIfUnchanged(before)).toBe(false);
+    const mark = await gate.remember();
+    expect(await gate.clearIfUnchanged(mark)).toBe(true);
+    expect(await gate.clearIfUnchanged(mark)).toBe(false); // once
+    expect(await gate.clearIfUnchanged(null)).toBe(false); // nothing read
+    expect(cleared).toBe(1);
+  });
+
+  it('two reads keep their own marks', async () => {
+    let count = 7;
+    let cleared = 0;
+    const gate = new PasteboardGate(
+      async () => count,
+      async () => (cleared++, count++, true),
+    );
+    const first = await gate.remember();
+    count = 8; // another link copied, and read too
+    const second = await gate.remember();
+    expect(await gate.clearIfUnchanged(first)).toBe(false); // first credited: copied over since
+    expect(await gate.clearIfUnchanged(second)).toBe(true);
+    expect(cleared).toBe(1);
+  });
+
+  it('a counter that throws means no clearing', async () => {
+    const gate = new PasteboardGate(
+      async () => {
+        throw new Error('no pasteboard');
+      },
+      async () => true,
+    );
+    expect(await gate.remember()).toBeNull();
+    expect(await gate.clearIfUnchanged(7)).toBe(false);
+  });
+});
+
+describe('screen view params', () => {
+  it('keeps strings (cut to 256), finite numbers and booleans', () => {
+    expect(screenParams({ id: 42, ok: true, s: 'x'.repeat(300), nested: { a: 1 }, nil: null, inf: Infinity, arr: [1] })).toEqual({
+      id: 42,
+      ok: true,
+      s: 'x'.repeat(256),
+    });
+    expect(screenParams({ email: 'a@b.c', id: 1 }, ['id'])).toEqual({ id: 1 });
+    expect(screenParams({ email: 'a@b.c' }, ['id'])).toBeNull();
+    expect(screenParams(undefined)).toBeNull();
+  });
+});
+
+describe('the iOS text size', () => {
+  it.each([
+    ['extra small', 0.823, 14],
+    ['small', 0.882, 15],
+    ['medium', 0.941, 16],
+    ['large, the default', 1.0, 17],
+    ['extra large', 1.118, 19],
+    ['extra extra large', 1.235, 21],
+    ['extra extra extra large', 1.353, 23],
+    ['accessibility medium', 1.786, 28],
+    ['accessibility large', 2.143, 33],
+    ['accessibility extra large', 2.643, 40],
+    ['accessibility extra extra large', 3.143, 47],
+    ['accessibility extra extra extra large', 3.571, 53],
+  ])('%s: React Native scale %d is %d points', (_, scale, points) => expect(iosTextSize(scale)).toBe(points));
+
+  it('a scale between two categories takes the nearer one', () => {
+    expect(iosTextSize(1.05)).toBe(17);
+    expect(iosTextSize(1.07)).toBe(19);
+    expect(iosTextSize(1.5)).toBe(23);
+    expect(iosTextSize(1.6)).toBe(28);
+    expect(iosTextSize(0.5)).toBe(14);
+    expect(iosTextSize(4)).toBe(53);
+  });
+
+  it('no scale is no text size', () => {
+    for (const scale of [null, undefined, 0, -1, NaN, Infinity]) expect(iosTextSize(scale)).toBeNull();
+  });
+});
+
+describe('the UTC offset', () => {
+  it('in minutes east of UTC, and in the Flutter format', () => {
+    const at = (offset: number) => Object.assign(new Date(0), { getTimezoneOffset: () => offset });
+    expect(utcOffsetMinutes(at(-180))).toBe(180);
+    expect(utcOffsetMinutes(at(270))).toBe(-270);
+    expect(utcOffsetMinutes(at(-345))).toBe(345);
+    expect(timezoneOffset(at(-180))).toBe('3:00:00.000000');
+    expect(timezoneOffset(at(270))).toBe('-4:30:00.000000');
+  });
+});
+
+describe('the React Native display reads', () => {
+  const environment = (rn: Record<string, unknown>) => {
+    jest.resetModules();
+    jest.doMock('react-native', () => ({
+      Platform: { OS: 'ios', constants: {} },
+      Linking: null,
+      Dimensions: { get: () => ({ width: 393, height: 852, scale: 3 }) },
+      PixelRatio: { get: () => 3, getFontScale: () => 3 },
+      Appearance: { getColorScheme: () => null },
+      AccessibilityInfo: {},
+      ...rn,
+    }));
+    return reactNativeEnvironment();
+  };
+  afterEach(() => jest.dontMock('react-native'));
+
+  it("the window's font scale, never the pixel ratio in its place", () => {
+    expect(environment({ Dimensions: { get: () => ({ fontScale: 2.143 }) } }).fontScale()).toBe(2.143);
+    expect(environment({}).fontScale()).toBeNull();
+    expect(environment({ Dimensions: { get: () => ({ fontScale: 0 }) } }).fontScale()).toBeNull();
+  });
+
+  it('the color scheme only when it is light or dark', () => {
+    expect(environment({ Appearance: { getColorScheme: () => 'dark' } }).colorScheme()).toBe('dark');
+    expect(environment({ Appearance: { getColorScheme: () => 'light' } }).colorScheme()).toBe('light');
+    expect(environment({ Appearance: { getColorScheme: () => 'unspecified' } }).colorScheme()).toBeNull();
+    expect(environment({ Appearance: { getColorScheme: () => undefined } }).colorScheme()).toBeNull();
+  });
+
+  it("each accessibility setting from AccessibilityInfo's own query", async () => {
+    const env = environment({
+      AccessibilityInfo: { isReduceMotionEnabled: async () => true, isDarkerSystemColorsEnabled: async () => false },
+    });
+    await expect(env.reduceMotion()).resolves.toBe(true);
+    await expect(env.darkerSystemColors()).resolves.toBe(false);
+    const odd = environment({
+      AccessibilityInfo: { isReduceMotionEnabled: async () => 'yes', isDarkerSystemColorsEnabled: async () => 1 },
+    });
+    await expect(odd.reduceMotion()).resolves.toBeNull();
+    await expect(odd.darkerSystemColors()).resolves.toBeNull();
+  });
+});
+
+describe('click params of an opened URL', () => {
+  it('reads the dec_* values and keeps every query parameter for the app', () => {
+    const click = makeLinkClick({
+      originalUrl: 'https://demo.dectog.com/s?dec_deeplink=products%2F42&dec_campaign=+spring+&productId=7',
+      slug: 's',
+      username: 'demo',
+    });
+    expect(click.clickParams).toMatchObject({ deepLink: 'products/42', campaign: 'spring', label: null });
+    expect(click.queryParameters.productId).toBe('7');
+    expect(clickParamsFromUri(uri('https://demo.dectog.com/s?utm_source=x'))).toBeNull();
+  });
+});
+
+describe('install referrers', () => {
+  const entry = (store: string, m: Record<string, unknown>) => storeReferrerFrom(store, { attempts: 1, waitMs: 10, ...m });
+
+  it('the latest install-begin wins; Play wins ties; organic markers never win', () => {
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: 'dtg_click=a', installBeginTs: 100 }),
+      huawei: entry('huawei', { status: 'ok', referrer: 'dtg_click=b', installBeginTs: 200 }),
+      samsung: entry('samsung', { status: 'ok', referrer: 'utm_source=google-play&utm_medium=organic', installBeginTs: 900 }),
+    });
+    expect(r).toMatchObject({ status: 'ok', store: 'huawei', referrer: 'dtg_click=b', attempts: 3 });
+    const tie = pickWinner({
+      huawei: entry('huawei', { status: 'ok', referrer: 'x', installBeginTs: 5 }),
+      google_play: entry('google_play', { status: 'ok', referrer: 'y', installBeginTs: 5 }),
+    });
+    expect(tie.store).toBe('google_play');
+  });
+
+  it('no referrer anywhere: Play describes the read, an ok read without one is organic', () => {
+    expect(pickWinner({ google_play: entry('google_play', { status: 'ok', referrer: '' }) }).status).toBe('organic');
+    expect(pickWinner({ google_play: entry('google_play', { status: 'service_unavailable' }) }).status).toBe('service_unavailable');
+    expect(pickWinner({}).status).toBe('not_available');
+  });
+
+  it('not Android: not_android', async () => {
+    const r = await readInstallReferrer({ isAndroid: false, timeoutMs: 100, oemStores: true, native: async () => null });
+    expect(r.result).toEqual(noReferrer('not_android'));
+  });
+
+  it('a native read that outlives the wait comes back as a late answer', async () => {
+    let finish!: (v: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>((resolve) => (finish = resolve));
+    const read = await readInstallReferrer({ isAndroid: true, timeoutMs: 10, oemStores: false, native: () => pending });
+    expect(read.result.status).toBe('timeout');
+    finish({ google_play: { status: 'ok', referrer: 'dtg_click=late', attempts: 2 } });
+    expect((await read.late!).referrer).toBe('dtg_click=late');
+  });
+
+  it('asks only Play without the OEM stores', async () => {
+    let asked: readonly string[] = [];
+    await readInstallReferrer({ isAndroid: true, timeoutMs: 100, oemStores: false, native: async (_, stores) => ((asked = stores), {}) });
+    expect(asked).toEqual(['google_play']);
+  });
+
+  it('a host provider: its string, or organic', async () => {
+    const ok = await readInstallReferrer({
+      isAndroid: true,
+      timeoutMs: 100,
+      oemStores: true,
+      provider: async () => 'dtg_click=p',
+      native: async () => null,
+    });
+    expect(ok.result).toMatchObject({ status: 'ok', store: 'google_play', referrer: 'dtg_click=p' });
+    const organic = await readInstallReferrer({
+      isAndroid: true,
+      timeoutMs: 100,
+      oemStores: true,
+      provider: async () => null,
+      native: async () => null,
+    });
+    expect(organic.result.status).toBe('organic');
+  });
+});

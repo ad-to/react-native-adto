@@ -1,0 +1,203 @@
+# react-native-dectog
+
+The React Native and Expo SDK for [DecTog](https://dectog.com): links that open your app when it
+is installed and the store when it is not, deferred deep links that survive the install, install
+attribution you can audit, and post-install events, against your own DecTog server or the hosted
+one.
+
+It speaks the same contract as the Flutter SDK, `flutter_dectog`, and is held to the same golden
+fixtures: the server's wire responses and the link-URL cases every DecTog SDK runs. The native
+reads (store install referrers, the pasteboard, the paste button, the Keychain device id) are the
+Flutter SDK's own Kotlin and Swift, shared as source.
+
+> Pre-release. Not on npm yet; the API may change until the first release.
+
+## Requirements
+
+- Expo SDK 57 or React Native 0.86 with [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/)
+  (`npx install-expo-modules` in a bare app).
+- iOS 16.4+, Android 7+ (API 24).
+- A development build: the SDK has native code. In Expo Go it delivers links but registers no
+  install and keeps nothing between launches, and says so in debug logs.
+- A DecTog account and an **SDK key** (`dtg_pub_…`, dashboard Settings → SDK keys). Never ship the
+  account key (`dtg_…`): it can delete links.
+
+## Install
+
+```sh
+npx expo install react-native-dectog
+```
+
+### Platform setup with the config plugin (Expo)
+
+Universal Links on iOS and App Links on Android need the link hosts in the app; the plugin writes
+them when `expo prebuild` generates the native projects. In `app.json`:
+
+```json
+{
+  "expo": {
+    "scheme": "acme",
+    "plugins": [["react-native-dectog", { "username": "acme", "scheme": "acme" }]]
+  }
+}
+```
+
+| Option | Meaning |
+|---|---|
+| `username` | Your DecTog username: links are `https://<username>.<rootDomain>/<slug>`. |
+| `rootDomain` | The link root, default `dectog.com` (the hosted service). Self-hosted: your link root. |
+| `linkDomains` | Custom link domains the account serves links on, e.g. `["go.acme.com"]`. |
+| `scheme` | The app's URL scheme, as on the dashboard's Apps page. |
+| `testEnvironment` | Also `t-<username>.<rootDomain>`, the test environment's host. |
+
+The plugin adds `applinks:<host>` to the Associated Domains entitlement and an
+`android:autoVerify="true"` https intent filter for the hosts, plus the scheme where the app does
+not declare it yet. Running it again changes nothing. The dashboard's Apps page shows this entry
+filled in for your app, and its setup checklist confirms the association files are served. The
+API key is not a plugin option: it goes to `initialize`, in JavaScript.
+
+### Bare React Native
+
+Add the same by hand: the Associated Domains capability with `applinks:<username>.dectog.com`
+(and each custom domain) in Xcode, and on the main activity:
+
+```xml
+<intent-filter android:autoVerify="true">
+  <action android:name="android.intent.action.VIEW" />
+  <category android:name="android.intent.category.DEFAULT" />
+  <category android:name="android.intent.category.BROWSABLE" />
+  <data android:scheme="https" />
+  <data android:host="acme.dectog.com" />
+</intent-filter>
+```
+
+Links reach the SDK through React Native's `Linking`, so the iOS app delegate must forward
+`application(_:continue:restorationHandler:)` and `application(_:open:options:)` to
+`RCTLinkingManager` (the React Native template does).
+
+## Use it
+
+```tsx
+import Dectog from 'react-native-dectog';
+
+// Subscribe first: the link that opened the app arrives during initialize.
+Dectog.onLinkClick((click) => {
+  // Route on dec_deeplink, else on the link's own deep-link path.
+  const route = click.clickParams?.deepLink ?? click.linkResolution?.iosDeepLinkPath;
+  if (route) router.push(`/${route}`);
+});
+
+// A new install that came from a link: route the same way.
+Dectog.onAppInstalled((verdict) => {
+  const route = verdict.deepLink ?? verdict.routing?.deepLink;
+  if (route) router.push(`/${route}`);
+});
+
+await Dectog.initialize({ apiKey: 'dtg_pub_…' }); // self-hosted: baseUrl, linkRootDomain
+```
+
+`initialize` registers the install once per install (retried on later launches with the same
+idempotency key), reads the deterministic signals first (the Play and OEM store referrers on
+Android, a copied link on iOS, Meta's referrer, Apple Search Ads when enabled) and reports the link
+that opened the app. `verdict.matched` says whether a link is credited, `matchSource` and
+`matchConfidence` say how; at medium confidence `routing` names a link to route to without credit.
+
+### Events
+
+```ts
+await Dectog.identify({ customerId: user.id });          // the first one on a new install is the signup lead
+await Dectog.trackConversion({ revenue: 9.99, currency: 'USD', transactionId: purchase.id, store: 'app_store' });
+await Dectog.trackEvent('level_up', { level: 3 });
+await Dectog.trackScreenView('product', { id: 42 });     // outside every event total
+```
+
+Events wait in a durable queue on the device and go out in batches; each carries the link that
+last opened the app, so the dashboard credits re-engagement. With React Navigation or Expo Router,
+report every screen instead:
+
+```tsx
+const ref = useNavigationContainerRef(); // @react-navigation/native or expo-router
+useEffect(() => {
+  const sub = Dectog.trackNavigation(ref, { captureParams: ['id'] });
+  return () => sub.remove();
+}, [ref]);
+```
+
+Only the route name is sent unless `captureParams` names route params; keep personal data out of
+both.
+
+### Consent
+
+```ts
+await Dectog.initialize({ apiKey, enabled: false }); // nothing is sent until the user agrees
+await Dectog.setEnabled(true);                        // the install, held events and the link report go out
+```
+
+While collection is off the SDK makes no request of its own and never reads the pasteboard;
+events wait on the device and the link that opened the app is reported on consent. The choice is
+stored and wins over `enabled` on later launches.
+
+### The iOS paste alert
+
+On iOS 16+ reading the pasteboard shows the system "Allow paste" alert. The SDK reads it only on
+the first launch, only when a URL is there (checked silently first), and sends only a DecTog link
+that names a click. `Dectog.willShowPasteboardPrompt()` tells you beforehand, and
+`<DectogPasteButton />` (Apple's `UIPasteControl`) lets the user paste an invite link without the
+alert. Turn the read off with `collect: ['deviceTier', 'oemReferrers']`.
+
+### Links
+
+`createLink`, `getLinks`, `updateLink`, `deleteLink`, `createTempLink`, `resolveLink` and
+`createReferralLink` manage links from the app (creating and changing them needs an SDK key with
+links:write). `handleUrl(url)` routes a DecTog link tapped inside the app.
+
+### Checking the setup
+
+```ts
+const report = await Dectog.diagnostics();
+report.warnings; // e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
+```
+
+It compares the build with the dashboard's record of the app: the bundle ID or package, the iOS
+URL scheme, App Links verification per host, and whether the key belongs to the live account or
+its test environment.
+
+## What the SDK collects
+
+Exactly what the Flutter SDK collects, under the same `collect` switches: the device tier (device
+id, model, OS, screen, connectivity, carrier; the text size and Increase Contrast settings on iOS
+only, dark mode and reduce motion on both), the store install referrers on Android, a copied
+DecTog link on iOS, and what the app passes to the event calls. It never reads an advertising id;
+an app that wants one on the install passes `advertisingIdProvider`. The iOS privacy manifest is
+bundled; the store disclosures for each switch are in
+[doc/api-reference.md](doc/api-reference.md#dectogconfig) and on
+[docs.dectog.com](https://docs.dectog.com/sdk/device-data-and-privacy/). On Android the library
+adds two normal permissions (no prompt): `ACCESS_NETWORK_STATE` and Huawei AppGallery's
+`GET_COMMON_DATA`. The iOS text size comes from React Native's font scale, which reads as the
+default (17 points) if React Native's accessibility module is not ready yet, so an install
+registered at that moment can report 17 for another setting.
+
+## Reference
+
+- [doc/api-reference.md](doc/api-reference.md): every public type and member.
+- `llms.txt` in the package: the same for AI coding agents.
+- [docs.dectog.com](https://docs.dectog.com/sdk/react-native/): setup, attribution, events, privacy.
+- `example/`: an Expo app with every flow (`npm run android` / `npm run ios` there, after setting
+  `EXPO_PUBLIC_DECTOG_API_KEY` and `DECTOG_USERNAME`).
+
+## Development
+
+```sh
+npm install
+npm test                 # Jest: the SDK end to end with the native module faked, the plugin
+npm run typecheck
+npm run sync:check       # the shared fixtures and native files match flutter_dectog and the server
+```
+
+`tool/sync_shared.sh` copies the server's wire fixtures, the shared URL cases and the shared native
+files from the sibling `dectog` and `flutter_dectog` checkouts; change native reads in
+`flutter_dectog` first, then sync. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+MIT

@@ -1,0 +1,1750 @@
+import {
+  collectsAdId,
+  collectsAppleSearchAdsToken,
+  collectsDeviceTier,
+  type DectogCollection,
+  type DectogConfig,
+  oemReferrersSetting,
+  pasteboardSetting,
+  type ResolvedConfig,
+  resolveConfig,
+  resolveReadClipboard,
+} from './config';
+import { DectogError } from './errors';
+import { type DectogLinkClick, makeLinkClick } from './models/click';
+import { type DectogAppInstallResponse, parseInstallResponse } from './models/install';
+import type { Json } from './models/json';
+import {
+  type DectogLink,
+  type DectogLinkPage,
+  type DectogLinkResolution,
+  type DectogTempLink,
+  parseLink,
+  parseLinkPage,
+  parseLinkResolution,
+  parseTempLink,
+} from './models/links';
+import { type DectogDiagnostics, type DectogSdkConfig, parseSdkConfig } from './models/sdkConfig';
+import { type HostEnvironment, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from './internal/environment';
+import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
+import { classifyInstallState } from './internal/installClassifier';
+import { type InstallState, InstallStateStore, MAX_ATTEMPTS, MAX_REFERRER_LAUNCHES } from './internal/installState';
+import { isSensitiveUrl } from './internal/linkFilter';
+import { LinkDeduper } from './internal/linkDeduper';
+import { type AppInfo, type DeviceInfo, hasNativeModule, native } from './internal/native';
+import { PasteboardGate } from './internal/pasteboardGate';
+import { hasReferrer, isDefinitiveStatus, readInstallReferrer, type ReferrerResult, TimeoutError, withTimeout } from './internal/referrers';
+import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEventBatch } from './internal/retryPolicy';
+import { MAX_SCREEN_NAME_LENGTH, screenParams, sliceChars } from './internal/screenParams';
+import { SdkConfigStore } from './internal/sdkConfigStore';
+import { SdkStateStore, validClickId } from './internal/sdkState';
+import { sdkSignatureHeaders } from './internal/signature';
+import { defaultFiles, type StateFiles } from './internal/storage';
+import { type LinkRef, parseDectogUrl } from './internal/urlParser';
+import { type ParsedUri, parseUri } from './internal/uri';
+import { uuidV4 } from './internal/uuid';
+import { type NavigationRefLike, type ScreenTrackingOptions, trackNavigation } from './navigation';
+import { SDK_IDENTITY, SDK_VERSION } from './version';
+
+/** A listener registration; call `remove()` to stop listening. */
+export type DectogSubscription = { remove(): void };
+
+/** The store a purchase was made in. */
+export type DectogStore = 'app_store' | 'play';
+/** What was bought. */
+export type DectogPurchaseType = 'one_time' | 'subscription';
+/** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
+export type DectogTransactionType = 'purchase' | 'refund' | 'cancel';
+
+/** Link fields for create and update; on update an omitted field keeps its
+ *  value and '' clears it. */
+export type DectogLinkFields = {
+  target?: string;
+  metadata?: Json;
+  iosDeepLinkPath?: string;
+  androidDeepLinkPath?: string;
+  redirectUrl?: string;
+  fallbackUrl?: string;
+  ogTitle?: string;
+  ogDescription?: string;
+  ogImageUrl?: string;
+  label?: string;
+  campaign?: string;
+  adgroup?: string;
+  creative?: string;
+};
+
+export type DectogConversion = {
+  revenue: number;
+  currency?: string;
+  eventName?: string;
+  productId?: string;
+  transactionId?: string;
+  originalTransactionId?: string;
+  store?: DectogStore;
+  purchaseType?: DectogPurchaseType;
+  quantity?: number;
+  /** iOS: a StoreKit 2 `jwsRepresentation`; the server verifies it and takes
+   *  the transaction id, price and currency from it. */
+  appStoreJws?: string;
+  transactionType?: DectogTransactionType;
+  metadata?: Json;
+};
+
+/** The SDK's own dependencies, replaceable in tests. */
+export type DectogDependencies = {
+  fetch?: typeof fetch;
+  files?: StateFiles;
+  environment?: () => HostEnvironment;
+  now?: () => number;
+};
+
+const HTTP_TIMEOUT_MS = 30_000;
+/** Auxiliary reads (device id, hardware, network, UA, Meta IPC, launch info,
+ *  install dates): 1.5 s each, concurrently. */
+const AUX_TIMEOUT_MS = 1500;
+/** The AdServices token (Branch's dispatch_group_wait). */
+const ASA_TIMEOUT_MS = 500;
+/** The pasteboard read: iOS 16+ blocks it on the alert the user answers. */
+const PASTEBOARD_TIMEOUT_MS = 6000;
+/** Install POST: two attempts in this process, 15 s each; a longer
+ *  Retry-After than 10 s defers to the next launch. */
+const INSTALL_POST_TIMEOUT_MS = 15_000;
+const INSTALL_POST_ATTEMPTS = 2;
+const MAX_IN_PROCESS_RETRY_AFTER_MS = 10_000;
+const MAX_LINK_RESULTS = 50;
+const MAX_PARKED_LINKS = 10;
+
+type ParkedLink = {
+  uri: ParsedUri;
+  username: string;
+  slug: string;
+  clickId: string | null;
+  receivedAt: Date;
+  inApp: boolean;
+  generation: number;
+};
+
+/** A link read from the pasteboard, with the pasteboard's change
+ *  counter at that read: the mark only this read's verdict clears against. */
+type PastedLink = { url: string; mark: number | null };
+
+type HardwareInfo = {
+  deviceModel: string | null;
+  deviceManufacturer: string | null;
+  deviceKind: string | null;
+  cpuType: string | null;
+  osBuild: string | null;
+  osVersion: string | null;
+  isPhysicalDevice: boolean | null;
+  screenWidth: string | null;
+  screenHeight: string | null;
+  screenDensity: string | null;
+  locale: string | null;
+};
+
+/** The user's display settings the device tier sends; null when unread. */
+type DisplaySettings = {
+  textSize: number | null;
+  darkMode: boolean | null;
+  highContrast: boolean | null;
+  reduceMotion: boolean | null;
+};
+
+/** One best-effort read with a deadline: null on timeout or any error. */
+async function guard<T>(read: () => Promise<T | null>, timeoutMs = AUX_TIMEOUT_MS): Promise<T | null> {
+  try {
+    return await withTimeout(read(), timeoutMs);
+  } catch {
+    return null;
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * DecTog for React Native and Expo: links that open the app, deferred deep
+ * links and install attribution, post-install events, and link management,
+ * against your own DecTog server. Use the default export:
+ *
+ * ```ts
+ * import Dectog from 'react-native-dectog';
+ * await Dectog.initialize({ apiKey: 'dtg_pub_…' });
+ * Dectog.onLinkClick((click) => router.push(click.clickParams?.deepLink ?? '/'));
+ * ```
+ *
+ * The same contract as every DecTog SDK (`docs/API_CONTRACT.md` in the
+ * server repository), held to the server's golden fixtures.
+ */
+export class DectogSdk {
+  private readonly deps: Required<DectogDependencies>;
+  private config: ResolvedConfig | null = null;
+  private env: HostEnvironment | null = null;
+  private initialized = false;
+  private initPromise: Promise<void> | null = null;
+  private installTracking: Promise<void> | null = null;
+  private linkSubscription: { remove(): void } | null = null;
+
+  private readonly linkListeners = new Set<(click: DectogLinkClick) => void>();
+  private readonly installListeners = new Set<(verdict: DectogAppInstallResponse) => void>();
+  private currentInstall: DectogAppInstallResponse | null = null;
+
+  private readonly files: StateFiles;
+  private readonly installState: InstallStateStore;
+  private readonly sdkState: SdkStateStore;
+  private readonly sdkConfig: SdkConfigStore;
+  private readonly eventQueue: EventQueue;
+  private readonly linkDeduper = new LinkDeduper();
+  private readonly linkResults = new Map<string, Promise<DectogLinkClick>>();
+  private readonly pasteboard: PasteboardGate;
+  /** One random id per process, stamped on every event. */
+  private readonly sessionId = uuidV4();
+
+  private lastInstallId: string | null = null;
+  private lastDeviceId: string | null = null;
+  private cachedHardware: HardwareInfo | null = null;
+  private registeredThisProcess = false;
+  /** A paste-button link (with its read's mark) that came before the install id. */
+  private pendingPaste: PastedLink | null = null;
+  private launchedFromHistory = false;
+  private parkedLinks: ParkedLink[] = [];
+  private consentGeneration = 0;
+  private lastScreen: string | null = null;
+  private recovering = false;
+
+  constructor(deps: DectogDependencies = {}) {
+    this.deps = {
+      fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
+      files: deps.files ?? defaultFiles(),
+      environment: deps.environment ?? reactNativeEnvironment,
+      now: deps.now ?? Date.now,
+    };
+    this.files = this.deps.files;
+    this.installState = new InstallStateStore(this.files);
+    this.sdkState = new SdkStateStore(this.files);
+    this.sdkConfig = new SdkConfigStore(this.files);
+    this.eventQueue = new EventQueue(this.files, this.deps.now);
+    this.pasteboard = new PasteboardGate(
+      () => native.pasteboardChangeCount(),
+      () => native.clearPasteboard(),
+    );
+  }
+
+  // ============================================================
+  // Lifecycle
+  // ============================================================
+
+  /**
+   * Start the SDK: read its state, register the install on the first launch
+   * (once per install, retried on later launches), report the link that
+   * opened the app and start listening for links. Call once, early; a failed
+   * call can be retried with a corrected config.
+   */
+  initialize(config: DectogConfig): Promise<void> {
+    if (this.initialized) return Promise.reject(DectogError.configuration('Dectog is already initialized'));
+    this.initPromise ??= this.doInitialize(config).catch((e: unknown) => {
+      this.initPromise = null;
+      throw e;
+    });
+    return this.initPromise;
+  }
+
+  private async doInitialize(config: DectogConfig): Promise<void> {
+    if (!config || typeof config.apiKey !== 'string' || config.apiKey.trim() === '') {
+      throw DectogError.configuration('DectogConfig.apiKey is required');
+    }
+    this.config = resolveConfig(config);
+    try {
+      this.env = this.deps.environment();
+      if (!hasNativeModule()) {
+        this.warn(
+          'The native module is missing (Expo Go, the web, or a build without the SDK): links are delivered, but no install is registered and nothing is kept between launches. Use a development build.',
+        );
+      }
+      await this.sdkState.load();
+      // Until the app chooses with setEnabled, the config decides.
+      this.sdkState.defaultEnabled = this.config.enabled;
+      // Set before the links are read: the cold-start link must not be
+      // refused as "not initialized".
+      this.initialized = true;
+      // The dashboard's settings before the registration reads them.
+      await this.loadSdkConfig();
+      await this.startTelemetry();
+      // The cold-start link and the registration run concurrently: nothing
+      // may delay the install POST.
+      await Promise.all([this.setupLinking(), this.trackAppInstallIfNeeded()]);
+      // Later launches: a referrer that was not definitive, an AdServices
+      // token that was not ready. Background.
+      void this.maybeLateClaim();
+      this.log(`react-native-dectog ${SDK_VERSION} initialized`);
+    } catch (e) {
+      this.initialized = false;
+      this.linkSubscription?.remove();
+      this.linkSubscription = null;
+      throw e instanceof DectogError && e.type === 'configuration'
+        ? e
+        : DectogError.configuration(`Failed to initialize: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** Stop listening and flush once; queued events stay on disk. */
+  async dispose(): Promise<void> {
+    this.linkSubscription?.remove();
+    this.linkSubscription = null;
+    this.linkListeners.clear();
+    this.installListeners.clear();
+    await this.eventQueue.flush();
+    this.eventQueue.stop();
+    this.initialized = false;
+    this.config = null;
+    this.initPromise = null;
+    this.installTracking = null;
+  }
+
+  private ensureInitialized(): ResolvedConfig {
+    if (!this.initialized || !this.config) {
+      throw DectogError.configuration('Dectog is not initialized. Call Dectog.initialize() first.');
+    }
+    return this.config;
+  }
+
+  private log(message: string): void {
+    // eslint-disable-next-line no-console
+    if (this.config?.debug) console.log(`[Dectog] ${message}`);
+  }
+
+  private warn(message: string): void {
+    // eslint-disable-next-line no-console
+    if (this.config?.debug) console.warn(`[Dectog] ${message}`);
+  }
+
+  private get os(): string {
+    return this.env?.os ?? 'unknown';
+  }
+
+  private get isAndroid(): boolean {
+    return this.os === 'android';
+  }
+
+  private get isIOS(): boolean {
+    return this.os === 'ios';
+  }
+
+  // ============================================================
+  // Links that open the app
+  // ============================================================
+
+  /** Every DecTog link that opens the app, cold start included (the cold
+   *  start once per process). Returns the subscription. */
+  onLinkClick(listener: (click: DectogLinkClick) => void): DectogSubscription {
+    this.linkListeners.add(listener);
+    return { remove: () => this.linkListeners.delete(listener) };
+  }
+
+  /** The install verdict: on the first launch, again when a late signal
+   *  upgrades it. A late subscriber gets the current verdict at once. */
+  onAppInstalled(listener: (verdict: DectogAppInstallResponse) => void): DectogSubscription {
+    this.installListeners.add(listener);
+    const current = this.currentInstall;
+    if (current) void Promise.resolve().then(() => this.installListeners.has(listener) && listener(current));
+    return { remove: () => this.installListeners.delete(listener) };
+  }
+
+  /** The verdict this process received, if any. */
+  get currentAppInstall(): DectogAppInstallResponse | null {
+    return this.currentInstall;
+  }
+
+  private emitClick(click: DectogLinkClick): void {
+    for (const l of [...this.linkListeners]) {
+      try {
+        l(click);
+      } catch (e) {
+        this.log(`onLinkClick listener threw: ${String(e)}`);
+      }
+    }
+  }
+
+  private emitInstall(verdict: DectogAppInstallResponse): void {
+    this.currentInstall = verdict;
+    for (const l of [...this.installListeners]) {
+      try {
+        l(verdict);
+      } catch (e) {
+        this.log(`onAppInstalled listener threw: ${String(e)}`);
+      }
+    }
+  }
+
+  private async setupLinking(): Promise<void> {
+    const linking = this.env?.linking;
+    if (!linking) return;
+    this.linkSubscription = linking.addEventListener('url', ({ url }) => void this.handleIncomingLink(url, false));
+    try {
+      if (this.isAndroid) {
+        // A task re-launched from recents replays its original intent and
+        // link: not a new open (Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY).
+        this.launchedFromHistory = (await guard(() => native.launchInfo()))?.fromHistory ?? false;
+      }
+      const initial = await linking.getInitialURL();
+      if (initial) {
+        if (this.launchedFromHistory) {
+          this.linkDeduper.shouldProcess(initial.trim(), true);
+          this.log('Initial link ignored: launched from history');
+          return;
+        }
+        await this.handleIncomingLink(initial, true);
+      }
+    } catch (e) {
+      this.log(`No initial link: ${String(e)}`);
+    }
+  }
+
+  /** The link that opened the app at cold start, processed once per process. */
+  async getInitialLink(): Promise<DectogLinkClick | null> {
+    this.ensureInitialized();
+    if (this.launchedFromHistory) return null;
+    try {
+      const initial = await this.env?.linking?.getInitialURL();
+      if (!initial) return null;
+      const uri = parseUri(initial);
+      if (!uri || isSensitiveUrl(uri)) return null;
+      return await this.processOnce(uri, true, false)[0];
+    } catch (e) {
+      return makeLinkClick({
+        originalUrl: 'unknown',
+        slug: 'unknown',
+        username: 'unknown',
+        error: DectogError.link(`Failed to get initial link: ${String(e)}`),
+      });
+    }
+  }
+
+  /**
+   * Route a DecTog link tapped inside the app (a chat message, a
+   * push) like one that opened it: the open is reported (not a click) and
+   * `onLinkClick` fires once. Null when [url] is not a DecTog link.
+   */
+  async handleUrl(url: string): Promise<DectogLinkClick | null> {
+    this.ensureInitialized();
+    const uri = parseUri(url);
+    if (!uri || !uri.scheme) return null;
+    if (isSensitiveUrl(uri)) {
+      this.log('handleUrl: ignoring a sensitive URL (auth callback)');
+      return null;
+    }
+    if (!this.parseLink(uri)) return null;
+    const [processing, duplicate] = this.processOnce(uri, false, true);
+    const click = await processing;
+    if (!duplicate) this.emitClick(click);
+    return click;
+  }
+
+  private async handleIncomingLink(raw: string, initial: boolean): Promise<void> {
+    if (!this.initialized || !this.config) {
+      this.emitClick(
+        makeLinkClick({
+          originalUrl: raw,
+          slug: 'unknown',
+          username: 'unknown',
+          error: DectogError.configuration('Dectog is not initialized'),
+        }),
+      );
+      return;
+    }
+    const uri = parseUri(raw);
+    if (!uri) return;
+    // OAuth and social-login callbacks are never clicks: not reported, not emitted.
+    if (isSensitiveUrl(uri)) {
+      this.log(`Ignoring a sensitive URL (auth callback): ${uri.scheme}`);
+      return;
+    }
+    try {
+      const [processing, duplicate] = this.processOnce(uri, initial, false);
+      const click = await processing;
+      if (!duplicate) this.emitClick(click);
+    } catch (e) {
+      this.emitClick(
+        makeLinkClick({
+          originalUrl: raw,
+          slug: 'unknown',
+          username: 'unknown',
+          error: DectogError.link(`Failed to process link: ${String(e)}`),
+        }),
+      );
+    }
+  }
+
+  /** The processing of [uri], and whether it was already underway (the
+   *  cold-start URL arrives twice, and again from getInitialLink). */
+  private processOnce(uri: ParsedUri, initial: boolean, inApp: boolean): [Promise<DectogLinkClick>, boolean] {
+    const key = uri.raw;
+    if (!this.linkDeduper.shouldProcess(key, initial, this.deps.now())) {
+      const seen = this.linkResults.get(key);
+      if (seen) return [seen, true];
+      const parsed = this.parseLink(uri);
+      return [
+        Promise.resolve(
+          makeLinkClick({ originalUrl: key, slug: parsed?.slug ?? 'unknown', username: parsed?.username ?? 'unknown', inApp }),
+        ),
+        true,
+      ];
+    }
+    const processing = this.processLink(uri, inApp);
+    this.linkResults.set(key, processing);
+    while (this.linkResults.size > MAX_LINK_RESULTS) this.linkResults.delete(this.linkResults.keys().next().value as string);
+    return [processing, false];
+  }
+
+  private async processLink(uri: ParsedUri, inApp: boolean): Promise<DectogLinkClick> {
+    const originalUrl = uri.raw;
+    const receivedAt = new Date(this.deps.now());
+    const parsed = this.parseLink(uri);
+    if (!parsed) {
+      return makeLinkClick({
+        originalUrl,
+        slug: 'unknown',
+        username: 'unknown',
+        error: DectogError.link('Invalid DecTog URL format'),
+        receivedAt,
+      });
+    }
+    let username = parsed.username;
+    const slug = parsed.slug;
+    const bouncedClickId = validClickId(uri.queryParameters.dtg_click);
+
+    // Collection off: the app gets the link as parsed; its click and
+    // open wait for setEnabled(true); nothing is resolved or sent.
+    if (!this.sdkState.enabled) {
+      this.parkedLinks.push({ uri, username, slug, clickId: bouncedClickId, receivedAt, inApp, generation: this.consentGeneration });
+      while (this.parkedLinks.length > MAX_PARKED_LINKS) this.parkedLinks.shift();
+      this.log(`Collection off: link to ${slug} delivered, its report held`);
+      return makeLinkClick({ originalUrl, slug, username, inApp, receivedAt });
+    }
+
+    // A custom-domain link before the server named the account.
+    if (!username) username = (await this.accountUsername()) ?? '';
+    this.log(`Processing DecTog link: username=${username}, slug=${slug}`);
+    this.reportLink(username, slug, uri, bouncedClickId, receivedAt, inApp);
+
+    let linkResolution: DectogLinkResolution | null = null;
+    try {
+      if (!username) throw new Error('the account of a custom-domain link is not known yet');
+      linkResolution = await this.resolveLink(username, slug);
+    } catch (e) {
+      this.log(`Failed to resolve link details: ${String(e)}`);
+    }
+    return makeLinkClick({ originalUrl, slug, username, linkResolution, inApp, receivedAt });
+  }
+
+  /** The click (unless tapped inside the app) and the open of a link. */
+  private reportLink(username: string, slug: string, uri: ParsedUri, clickId: string | null, receivedAt: Date, inApp: boolean): void {
+    if (!inApp) void this.logMobileClick(slug, uri, clickId, receivedAt);
+    void this.reportAppOpen(username, slug, clickId, receivedAt);
+  }
+
+  private async replayParkedLinks(): Promise<void> {
+    const parked = this.parkedLinks;
+    this.parkedLinks = [];
+    for (const p of parked) {
+      if (p.generation !== this.consentGeneration) continue;
+      const username = p.username || ((await this.accountUsername()) ?? '');
+      this.reportLink(username, p.slug, p.uri, p.clickId, p.receivedAt, p.inApp);
+    }
+  }
+
+  private parseLink(uri: ParsedUri): LinkRef | null {
+    const c = this.config;
+    if (!c) return null;
+    return parseDectogUrl(uri, c.baseUrl, {
+      linkRootDomain: c.linkRootDomain,
+      // The custom domains the app lists, and the ones the server names.
+      linkDomains: [...c.linkDomains, ...(this.sdkConfig.config?.linkHosts ?? [])],
+      username: this.sdkConfig.config?.username ?? null,
+    });
+  }
+
+  /** The account a custom-domain link belongs to (this key's own). */
+  private async accountUsername(): Promise<string | null> {
+    const cached = this.sdkConfig.config?.username;
+    if (cached) return cached;
+    return (await this.fetchSdkConfig(1500))?.username ?? null;
+  }
+
+  // ============================================================
+  // HTTP
+  // ============================================================
+
+  private authHeaders(rawBody: string, jsonBody: boolean): Record<string, string> {
+    const c = this.config!;
+    return {
+      ...(jsonBody ? { 'Content-Type': 'application/json' } : {}),
+      Authorization: `Bearer ${c.apiKey}`,
+      // The SDK build, stored on installs, events and clicks.
+      'x-dectog-sdk': SDK_IDENTITY,
+      ...sdkSignatureHeaders(c.apiKey, rawBody, this.deps.now()),
+    };
+  }
+
+  private get userAgent(): string {
+    return `${SDK_IDENTITY} (${this.os})`;
+  }
+
+  /** One raw request with a timeout; network failures throw DectogError. */
+  private async send(
+    method: string,
+    path: string,
+    rawBody: string | null,
+    headers: Record<string, string>,
+    timeoutMs: number,
+    failure: string,
+  ): Promise<Response> {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller?.abort();
+        reject(DectogError.network(`${failure}: request timed out`));
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        this.deps.fetch(`${this.config!.baseUrl}${path}`, {
+          method,
+          headers: { ...headers, 'User-Agent': this.userAgent },
+          ...(rawBody != null && method !== 'GET' ? { body: rawBody } : {}),
+          ...(controller ? { signal: controller.signal } : {}),
+        }),
+        timeout,
+      ]);
+    } catch (e) {
+      if (e instanceof DectogError) throw e;
+      throw DectogError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** One v1 API call: JSON in and out, signed unless [auth] is false. A
+   *  Retry-After rides the error's details as `retry_after_ms`. */
+  private async api(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    opts: { body?: Json; expect?: number; orStatus?: number; auth?: boolean; timeoutMs?: number; failure: string },
+  ): Promise<unknown> {
+    this.ensureInitialized();
+    const raw = opts.body == null ? '' : JSON.stringify(opts.body);
+    const auth = opts.auth ?? true;
+    const headers = auth ? this.authHeaders(raw, opts.body != null) : opts.body != null ? { 'Content-Type': 'application/json' } : {};
+    const res = await this.send(method, path, opts.body == null ? null : raw, headers, opts.timeoutMs ?? HTTP_TIMEOUT_MS, opts.failure);
+    const text = await res.text().catch(() => '');
+    if (res.status === (opts.expect ?? 200) || (opts.orStatus != null && res.status === opts.orStatus)) {
+      if (!text) return null;
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw DectogError.network(`${opts.failure}: the server answered something that is not JSON`);
+      }
+    }
+    const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'), this.deps.now());
+    throw DectogError.fromResponse({
+      statusCode: res.status,
+      body: text,
+      fallbackMessage: `${opts.failure} (HTTP ${res.status})`,
+      headerRequestId: res.headers.get('x-request-id'),
+      extraDetails: retryAfter != null ? { retry_after_ms: retryAfter } : {},
+    });
+  }
+
+  /** A signed fire-and-forget POST; the status, or null on a network failure. */
+  private async post(path: string, body: Json): Promise<number | null> {
+    try {
+      const raw = JSON.stringify(body);
+      const res = await this.send('POST', path, raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, `POST ${path}`);
+      await res.text().catch(() => '');
+      return res.status;
+    } catch {
+      return null;
+    }
+  }
+
+  // ============================================================
+  // Link management
+  // ============================================================
+
+  private static linkBody(f: DectogLinkFields & { appId?: string }): Json {
+    const out: Json = {};
+    const put = (k: string, v: unknown) => {
+      if (v !== undefined && v !== null) out[k] = v;
+    };
+    put('target', f.target);
+    put('metadata', f.metadata);
+    put('app_id', f.appId);
+    put('ios_deep_link_path', f.iosDeepLinkPath);
+    put('android_deep_link_path', f.androidDeepLinkPath);
+    put('redirect_url', f.redirectUrl);
+    put('fallback_url', f.fallbackUrl);
+    put('og_title', f.ogTitle);
+    put('og_description', f.ogDescription);
+    put('og_image_url', f.ogImageUrl);
+    put('label', f.label);
+    put('campaign', f.campaign);
+    put('adgroup', f.adgroup);
+    put('creative', f.creative);
+    return out;
+  }
+
+  /** Create a permanent link (needs an SDK key with links:write). */
+  async createLink(input: { slug: string; appId?: string } & DectogLinkFields): Promise<DectogLink> {
+    const json = await this.api('POST', '/api/v1/links', {
+      body: { slug: input.slug, ...DectogSdk.linkBody(input) },
+      expect: 201,
+      failure: 'Failed to create link',
+    });
+    return parseLink(json as Json);
+  }
+
+  /** The customer's referral link, created on first use. */
+  async createReferralLink(input: { customerId: string; campaign?: string }): Promise<DectogLink> {
+    const json = await this.api('POST', '/api/v1/referral-links', {
+      body: { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) },
+      expect: 201,
+      orStatus: 200,
+      failure: 'Failed to create the referral link',
+    });
+    return parseLink(json as Json);
+  }
+
+  async updateLink(slug: string, fields: DectogLinkFields): Promise<DectogLink> {
+    const json = await this.api('PUT', `/api/v1/links/${encodeURIComponent(slug)}`, {
+      body: DectogSdk.linkBody(fields),
+      failure: 'Failed to update link',
+    });
+    return parseLink(json as Json);
+  }
+
+  /** One page of links, newest first. */
+  async getLinks(options: { limit?: number; cursor?: string } = {}): Promise<DectogLinkPage> {
+    const q: string[] = [];
+    if (options.limit != null) q.push(`limit=${encodeURIComponent(String(options.limit))}`);
+    if (options.cursor != null) q.push(`cursor=${encodeURIComponent(options.cursor)}`);
+    const json = await this.api('GET', `/api/v1/links${q.length ? `?${q.join('&')}` : ''}`, { failure: 'Failed to fetch links' });
+    return parseLinkPage(json as Json);
+  }
+
+  async getLink(slug: string): Promise<DectogLink> {
+    const json = await this.api('GET', `/api/v1/links/${encodeURIComponent(slug)}`, { failure: 'Failed to fetch link' });
+    return parseLink(json as Json);
+  }
+
+  /** Delete a link; its history stays unless [permanently]. */
+  async deleteLink(slug: string, options: { permanently?: boolean } = {}): Promise<void> {
+    await this.api('DELETE', `/api/v1/links/${encodeURIComponent(slug)}${options.permanently ? '?permanent=true' : ''}`, {
+      failure: 'Failed to delete link',
+    });
+  }
+
+  async createTempLink(
+    input: { target?: string; slug?: string; ttlSeconds?: number; ogTitle?: string; ogDescription?: string; ogImageUrl?: string } = {},
+  ): Promise<DectogTempLink> {
+    const json = await this.api('POST', '/api/v1/temp-links', {
+      body: {
+        ...(input.slug != null ? { slug: input.slug } : {}),
+        ttlSeconds: input.ttlSeconds ?? 900,
+        ...DectogSdk.linkBody({
+          target: input.target,
+          ogTitle: input.ogTitle,
+          ogDescription: input.ogDescription,
+          ogImageUrl: input.ogImageUrl,
+        }),
+      },
+      expect: 201,
+      failure: 'Failed to create temporary link',
+    });
+    return parseTempLink(json as Json);
+  }
+
+  async updateTempLink(
+    slug: string,
+    fields: { target?: string; ogTitle?: string; ogDescription?: string; ogImageUrl?: string },
+  ): Promise<DectogTempLink> {
+    const json = await this.api('PUT', `/api/v1/temp-links/${encodeURIComponent(slug)}`, {
+      body: DectogSdk.linkBody(fields),
+      failure: 'Failed to update temporary link',
+    });
+    return parseTempLink(json as Json);
+  }
+
+  async getTempLink(slug: string): Promise<DectogTempLink> {
+    const json = await this.api('GET', `/api/v1/temp-links/${encodeURIComponent(slug)}`, { failure: 'Failed to fetch temporary link' });
+    return parseTempLink(json as Json);
+  }
+
+  async deleteTempLink(slug: string, options: { permanently?: boolean } = {}): Promise<void> {
+    await this.api('DELETE', `/api/v1/temp-links/${encodeURIComponent(slug)}${options.permanently ? '?permanent=true' : ''}`, {
+      failure: 'Failed to delete temporary link',
+    });
+  }
+
+  /** A link as anyone may see it (public, unsigned). */
+  async resolveLink(username: string, slug: string): Promise<DectogLinkResolution> {
+    const json = await this.api('GET', `/api/v1/resolve/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`, {
+      auth: false,
+      failure: 'Failed to resolve link',
+    });
+    return parseLinkResolution(json as Json);
+  }
+
+  // ============================================================
+  // The dashboard's settings and diagnostics
+  // ============================================================
+
+  private async loadSdkConfig(): Promise<void> {
+    const cached = await this.sdkConfig.load();
+    // Collection off: the cached settings only, no request.
+    if (!this.sdkState.enabled || this.sdkConfig.isFresh(this.deps.now())) return;
+    if (cached == null) await this.fetchSdkConfig(1500);
+    else void this.fetchSdkConfig();
+  }
+
+  private async fetchSdkConfig(timeoutMs?: number): Promise<DectogSdkConfig | null> {
+    if (!this.sdkState.enabled) return null;
+    try {
+      const pkg = (await guard(() => this.appInfo(), 3000))?.packageName;
+      const json = await this.api('GET', `/api/v1/sdk-config${pkg ? `?package=${encodeURIComponent(pkg)}` : ''}`, {
+        failure: 'Failed to read the app settings',
+        timeoutMs: timeoutMs ?? HTTP_TIMEOUT_MS,
+      });
+      const config = parseSdkConfig(json as Json);
+      await this.sdkConfig.save(config, this.deps.now());
+      return config;
+    } catch (e) {
+      this.log(`App settings not refreshed: ${String(e)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Compare this build with the dashboard's record of the app: bundle ID or
+   * package, the iOS URL scheme in Info.plist, the Android App Links
+   * verification of each link host, and the key's environment. Logs the
+   * warnings with `enableDebugLogging`; never blocks the SDK.
+   */
+  async diagnostics(): Promise<DectogDiagnostics> {
+    const config = this.ensureInitialized();
+    const warnings: string[] = [];
+    const server = (await this.fetchSdkConfig()) ?? this.sdkConfig.config;
+    if (!server) {
+      warnings.push('The app settings could not be read from the server.');
+      return { serverConfig: null, warnings, ok: false };
+    }
+    const expected = config.environment;
+    if (expected != null && expected !== server.environment) {
+      warnings.push(
+        `This build expects a ${expected} key, but its key belongs to the ${server.environment} environment (${server.username ?? 'unknown'}).`,
+      );
+    } else if (expected == null && !(this.env?.isDev ?? false) && server.environment === 'test') {
+      warnings.push(
+        `A release build with a test environment key (${server.username ?? 'unknown'}): its installs and events stay out of your live numbers.`,
+      );
+    }
+    const pkg = (await guard(() => this.appInfo(), 3000))?.packageName ?? null;
+    if (this.isIOS) {
+      if (pkg && server.iosBundleId && server.iosBundleId !== pkg)
+        warnings.push(`The dashboard has bundle ID ${server.iosBundleId}, this build is ${pkg}.`);
+      const scheme = server.iosAppScheme;
+      if (scheme) {
+        const schemes = (await guard(() => native.urlSchemes())) ?? [];
+        if (!schemes.map((s) => s.toLowerCase()).includes(scheme.toLowerCase())) {
+          warnings.push(`The URL scheme "${scheme}" from the dashboard is not in Info.plist CFBundleURLTypes.`);
+        }
+      }
+    } else if (this.isAndroid) {
+      if (pkg && server.androidPackage && server.androidPackage !== pkg)
+        warnings.push(`The dashboard has package ${server.androidPackage}, this build is ${pkg}.`);
+      const states = await guard(() => native.domainVerification());
+      if (states) {
+        for (const host of server.linkHosts) {
+          const state = states[host];
+          if (state !== 'verified') {
+            warnings.push(
+              state == null
+                ? `Android App Links: ${host} is not declared in the manifest intent filter.`
+                : `Android App Links: ${host} is ${state}, not verified, so links open the browser.`,
+            );
+          }
+        }
+      }
+    }
+    for (const w of warnings) this.log(`Diagnostics: ${w}`);
+    return { serverConfig: server, warnings, ok: warnings.length === 0 };
+  }
+
+  // ============================================================
+  // Reports of link opens
+  // ============================================================
+
+  private async appInfo(): Promise<AppInfo | null> {
+    return native.appInfo();
+  }
+
+  private async hardware(): Promise<HardwareInfo> {
+    if (this.cachedHardware) return this.cachedHardware;
+    const info: DeviceInfo | null = await guard(() => native.deviceInfo());
+    const screen = this.env?.screen() ?? { width: null, height: null, density: null };
+    const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    const hw: HardwareInfo = {
+      deviceModel: s(info?.model),
+      deviceManufacturer: s(info?.manufacturer),
+      deviceKind: s(info?.kind),
+      cpuType: s(info?.cpuType),
+      osBuild: s(info?.osBuild),
+      osVersion: s(info?.osVersion),
+      isPhysicalDevice: typeof info?.isPhysicalDevice === 'boolean' ? info.isPhysicalDevice : null,
+      screenWidth: screen.width,
+      screenHeight: screen.height,
+      screenDensity: screen.density,
+      locale: s(info?.locale),
+    };
+    if (info) this.cachedHardware = hw;
+    return hw;
+  }
+
+  /** Text size and Increase Contrast (iOS only), dark mode and reduce motion,
+   *  each read on its own: one that fails or times out is left out. Off iOS,
+   *  React Native answers false for Increase Contrast, so it is not asked. */
+  private async displaySettings(): Promise<DisplaySettings> {
+    const env = this.env;
+    if (!env) return { textSize: null, darkMode: null, highContrast: null, reduceMotion: null };
+    const [fontScale, scheme, highContrast, reduceMotion] = await Promise.all([
+      this.isIOS ? guard(async () => env.fontScale()) : null,
+      guard(async () => env.colorScheme()),
+      this.isIOS ? guard(() => env.darkerSystemColors()) : null,
+      guard(() => env.reduceMotion()),
+    ]);
+    return {
+      textSize: iosTextSize(fontScale),
+      darkMode: scheme === 'dark' ? true : scheme === 'light' ? false : null,
+      highContrast: typeof highContrast === 'boolean' ? highContrast : null,
+      reduceMotion: typeof reduceMotion === 'boolean' ? reduceMotion : null,
+    };
+  }
+
+  /** POST /api/v1/clicks: the link that opened the app, with its `dec_*` and
+   *  `utm_*` values; the rest of the URL stays on the device. */
+  private async logMobileClick(slug: string, uri: ParsedUri, clickId: string | null, receivedAt: Date): Promise<void> {
+    const config = this.config;
+    if (!config || !this.sdkState.enabled) return;
+    try {
+      const tier = collectsDeviceTier(config);
+      const deviceId = tier ? await this.deviceIdForTelemetry() : null;
+      // The OS version and language go out without the device tier, the model only with it.
+      const hw = await this.hardware();
+      const launchReferrer = this.isAndroid ? ((await guard(() => native.launchInfo()))?.referrer ?? null) : null;
+      const body: Json = {
+        slug,
+        ...(clickId ? { click_id: clickId } : {}),
+        device_type: 'mobile',
+        platform: this.os,
+        is_mobile_app: true,
+        session_id: `${this.deps.now()}_${Math.floor(Math.random() * 10000)}`,
+        language: hw.locale ?? 'unknown',
+        ...(hw.osVersion ? { os_version: hw.osVersion } : {}),
+        ...(deviceId ? { device_id: deviceId } : {}),
+        ...(tier && hw.deviceModel ? { device_model: hw.deviceModel } : {}),
+        // When the link reached the device (Adjust click_time).
+        client_click_time: receivedAt.toISOString(),
+        ...(launchReferrer ? { launch_referrer: launchReferrer } : {}),
+        metadata: { react_native_dectog_version: SDK_VERSION, timestamp: new Date(this.deps.now()).toISOString() },
+      };
+      for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('utm_')) body[k] = v;
+      const linkParams: Record<string, string> = {};
+      for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('dec_')) linkParams[k] = v;
+      if (Object.keys(linkParams).length) body.link_params = linkParams;
+      const status = await this.post('/api/v1/clicks', body);
+      this.log(status === 200 ? `Mobile click logged: ${slug}` : `Failed to log mobile click: ${status ?? 'network'}`);
+    } catch (e) {
+      this.log(`Error logging mobile click: ${String(e)}`);
+    }
+  }
+
+  /** POST /api/v1/app-opens: a link opened the installed app. */
+  private async reportAppOpen(username: string, slug: string, clickId: string | null, openedAt: Date): Promise<void> {
+    if (!this.config || !this.sdkState.enabled) return;
+    // Later events name this open, so a re-engagement is credited.
+    const previous = this.sdkState.lastOpen;
+    const open = { slug, clickId, openedAt };
+    const saved = this.sdkState.setLastOpen(open);
+    const appVersion = (await guard(() => this.appInfo(), 3000))?.version ?? null;
+    const status = await this.post('/api/v1/app-opens', {
+      ...(clickId ? { click_id: clickId } : {}),
+      username,
+      slug,
+      app_version: appVersion,
+      os: this.os,
+      ...(this.lastDeviceId ? { device_id: this.lastDeviceId } : {}),
+      ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
+    });
+    if (status === 404 || status === 410) {
+      // Not an open the server counts; the earlier one stands.
+      await saved;
+      await this.sdkState.undoLastOpen(open, previous);
+      this.log(`App open refused (${status}): ${slug} is not live`);
+    } else if (status !== 200) this.log(`Failed to report app open: ${status ?? 'network'}`);
+  }
+
+  // ============================================================
+  // Install registration
+  // ============================================================
+
+  private trackAppInstallIfNeeded(): Promise<void> {
+    // Without the native module nothing survives the process: a
+    // registration could not be kept to once per install.
+    if (!hasNativeModule()) return Promise.resolve();
+    // Disabled: not memoized, so setEnabled(true) can still register it.
+    if (!this.sdkState.enabled) {
+      this.log('Collection off: the install registration waits for setEnabled(true)');
+      return Promise.resolve();
+    }
+    return (this.installTracking ??= this.trackAppInstallOnce());
+  }
+
+  private async trackAppInstallOnce(): Promise<void> {
+    try {
+      // The package's first-install time validates the sentinel against a
+      // restored backup.
+      const pkg = this.isAndroid ? await guard(() => native.packageInstallInfo()) : null;
+      const dates = this.isIOS ? await guard(() => native.installDates()) : null;
+      const decision = await this.installState.begin(pkg?.firstInstallTime ?? dates?.documentsCtime ?? null, new Date(this.deps.now()));
+      switch (decision.kind) {
+        case 'alreadyTracked':
+          this.lastInstallId ??= decision.state.installId ?? this.sdkState.installId;
+          this.log('App install already tracked');
+          return;
+        case 'inFlight':
+          this.log('App install registration already in flight');
+          return;
+        case 'abandoned':
+          this.log(`App install registration abandoned after ${MAX_ATTEMPTS} attempts`);
+          return;
+        case 'start':
+          break;
+      }
+      const state = decision.state;
+      this.log(
+        state.attempt === 1 ? 'First launch: registering the install' : `Retrying the install registration (attempt ${state.attempt})`,
+      );
+      try {
+        const outcome = await this.registerInstall(state, pkg, dates);
+        const response = outcome.response;
+        this.emitInstall(response);
+        this.lastInstallId = response.installId;
+        if (outcome.clipboard && response.matchSource === 'clipboard') void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
+        void this.sdkState.setInstallId(response.installId);
+        this.registeredThisProcess = true;
+        // A non-definitive referrer is asked again on later launches.
+        await this.installState.markTracked(
+          {
+            installId: response.installId,
+            referrerClaimed: isDefinitiveStatus(outcome.referrer.status),
+            referrerStatus: outcome.referrer.status,
+          },
+          new Date(this.deps.now()),
+        );
+        this.log(
+          response.matched
+            ? `Install matched to ${response.username}/${response.slug} (${response.matchConfidence})`
+            : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
+        );
+        // Signals still in flight when the POST left.
+        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r));
+        if (outcome.lateClipboard) void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard') : undefined));
+        const pendingPaste = this.pendingPaste;
+        if (pendingPaste) {
+          this.pendingPaste = null;
+          void this.claimClipboard(pendingPaste, 'paste_control');
+        }
+      } catch (e) {
+        // The next launch re-POSTs with the SAME install_attempt_id.
+        await this.installState.markFailed(String(e), new Date(this.deps.now()));
+        this.log(`Failed to register the install: ${String(e)}`);
+      }
+    } catch (e) {
+      this.log(`Failed to register the install: ${String(e)}`);
+    }
+  }
+
+  private readClipboard(config: ResolvedConfig): boolean {
+    return resolveReadClipboard(pasteboardSetting(config) ?? this.sdkConfig.config?.readClipboardOnInstall, this.isIOS);
+  }
+
+  private oemStoreReferrers(config: ResolvedConfig): boolean {
+    return oemReferrersSetting(config) ?? this.sdkConfig.config?.oemStoreReferrers ?? true;
+  }
+
+  /**
+   * The pasteboard's DecTog link, when it holds one that names a click: on
+   * by default on iOS. The silent `hasURLs` check runs first, so the
+   * pasteboard is only read (iOS 16+ alert) when it holds a URL. A read that
+   * outlives the POST (the alert answered late) comes back as [late].
+   */
+  private async readClipboardDectogUrl(): Promise<{ read: PastedLink | null; late: Promise<PastedLink | null> | null }> {
+    const none = { read: null, late: null };
+    const config = this.config;
+    if (!config || (!this.isIOS && !this.isAndroid) || !this.readClipboard(config)) return none;
+    try {
+      const hasUrl = await withTimeout(native.pasteboardHasUrl(), AUX_TIMEOUT_MS);
+      if (!hasUrl) return none;
+      const pending = native.readPasteboardUrl();
+      try {
+        return { read: await this.acceptClipboardText(await withTimeout(pending, PASTEBOARD_TIMEOUT_MS)), late: null };
+      } catch (e) {
+        if (e instanceof TimeoutError) return { read: null, late: pending.then((t) => this.acceptClipboardText(t)).catch(() => null) };
+        return none;
+      }
+    } catch {
+      return none;
+    }
+  }
+
+  /** Only a DecTog URL that names a click is sent, with the mark of
+   *  this read; only a verdict that credits it clears, against that mark. */
+  private async acceptClipboardText(raw: string | null): Promise<PastedLink | null> {
+    const text = raw?.trim() ?? '';
+    if (!text || text.length > 2048) return null;
+    const uri = parseUri(text);
+    if (!uri || !uri.scheme || !this.parseLink(uri)) return null;
+    if (!PasteboardGate.carriesClickTag(text)) return null;
+    return { url: text, mark: await this.pasteboard.remember() };
+  }
+
+  private async registerInstall(
+    state: InstallState,
+    pkg: { firstInstallTime: number | null; lastUpdateTime: number | null; installer: string | null } | null,
+    dates: {
+      executableCtime: number | null;
+      libraryCtime: number | null;
+      documentsCtime: number | null;
+      keychainFirstInstall: number | null;
+    } | null,
+  ) {
+    const config = this.config!;
+    const deviceTier = collectsDeviceTier(config);
+    // Everything concurrently; the referrer read is the only latency-critical
+    // one, every other read is capped at 1.5 s.
+    const appInfoP = guard(() => this.appInfo(), 3000);
+    const referrerP = readInstallReferrer({
+      isAndroid: this.isAndroid,
+      timeoutMs: config.installReferrerTimeoutMs,
+      oemStores: this.oemStoreReferrers(config),
+      provider: config.installReferrerProvider,
+      native: (timeoutMs, stores) => native.installReferrers(timeoutMs, stores),
+      now: this.deps.now,
+    });
+    const deviceIdP = deviceTier ? guard(() => native.deviceId(config.persistDeviceId)) : Promise.resolve(null);
+    // Read always (the OS version and locale go out without the device tier);
+    // the hardware fields are sent only with it.
+    const hardwareP = guard(() => this.hardware());
+    const networkP = deviceTier
+      ? guard(async () => ({ connectivity: await native.connectivityType(), carrier: await native.carrierInfo() }))
+      : Promise.resolve(null);
+    const webUaP = deviceTier && this.isAndroid ? guard(() => native.webViewUserAgent()) : Promise.resolve(null);
+    const displayP = deviceTier ? this.displaySettings() : Promise.resolve(null);
+    const fbAppId = config.fbAppId ?? this.sdkConfig.config?.fbAppId ?? null;
+    const metaP = fbAppId && this.isAndroid ? guard(() => native.metaReferrer(fbAppId)) : Promise.resolve(null);
+    // A recovery registration happens mid-session; the
+    // first-launch read would prompt again, credit whatever link the user
+    // copied since and clear it. The server ignores it there anyway.
+    const clipboardP = state.recoveredFrom ? Promise.resolve({ read: null, late: null }) : this.readClipboardDectogUrl();
+    const adIdP =
+      config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
+    const asaP =
+      this.isIOS && collectsAppleSearchAdsToken(config) ? guard(() => native.attributionToken(), ASA_TIMEOUT_MS) : Promise.resolve(null);
+
+    const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken] = await Promise.all([
+      appInfoP,
+      deviceIdP,
+      hardwareP,
+      networkP,
+      referrerP,
+      webUaP,
+      displayP,
+      metaP,
+      clipboardP,
+      adIdP,
+      asaP,
+    ]);
+    if (deviceId) this.lastDeviceId ??= deviceId;
+    const tier = deviceTier ? hardware : null;
+    const referrer = referrerRead.result;
+    this.log(`Install referrer: ${referrer.status}${referrer.store ? ` (${referrer.store})` : ''}`);
+
+    // Client classification: an `update` is an existing user, never fingerprinted.
+    const installState = classifyInstallState({
+      isAndroid: this.isAndroid,
+      firstInstallTs: pkg?.firstInstallTime ?? appInfo?.installTime ?? null,
+      lastUpdateTs: pkg?.lastUpdateTime ?? appInfo?.updateTime ?? null,
+      keychainFirstInstallTs: dates?.keychainFirstInstall ?? null,
+      documentsCtimeTs: dates?.documentsCtime ?? null,
+      executableCtimeTs: dates?.executableCtime ?? null,
+      libraryCtimeTs: dates?.libraryCtime ?? null,
+    });
+    const firstInstallTs = this.isAndroid
+      ? (pkg?.firstInstallTime ?? appInfo?.installTime ?? null)
+      : (dates?.keychainFirstInstall ?? dates?.documentsCtime ?? appInfo?.installTime ?? null);
+
+    const buildBody = (): Json => {
+      const b: Json = {};
+      const put = (k: string, v: unknown) => {
+        if (v !== undefined && v !== null) b[k] = v;
+      };
+      put('app_platform', 'react_native');
+      put('app_version', appInfo?.version);
+      put('app_build_number', appInfo?.buildNumber);
+      put('os', this.os);
+      put('os_version', hardware?.osVersion);
+      put('language', hardware?.locale);
+      put('timezone', timezoneOffset(new Date(this.deps.now())));
+      put('utc_offset_min', utcOffsetMinutes(new Date(this.deps.now())));
+      put('install_referrer', referrer.referrer);
+      put('metadata', {
+        react_native_dectog_version: SDK_VERSION,
+        ...(this.env?.reactNativeVersion ? { react_native_version: this.env.reactNativeVersion } : {}),
+        platform: this.os,
+        is_mobile: this.isIOS || this.isAndroid,
+        api_version: 'v1',
+        logged_via: 'react_native_sdk_auto',
+        timestamp: new Date(this.deps.now()).toISOString(),
+        ...(appInfo?.buildSignature ? { build_signature: appInfo.buildSignature } : {}),
+        ...(Object.keys(referrer.all).length
+          ? {
+              referrer_reads: Object.fromEntries(
+                Object.entries(referrer.all).map(([k, v]) => [k, { status: v.status, attempts: v.attempts, wait_ms: v.waitMs }]),
+              ),
+            }
+          : {}),
+      });
+      put('device_id', deviceId);
+      put('device_model', tier?.deviceModel);
+      put('device_manufacturer', tier?.deviceManufacturer);
+      put('device_kind', tier?.deviceKind);
+      put('cpu_type', tier?.cpuType);
+      put('os_build', tier?.osBuild);
+      put('screen_width', tier?.screenWidth);
+      put('screen_height', tier?.screenHeight);
+      put('screen_density', tier?.screenDensity);
+      put('connectivity_type', network?.connectivity);
+      put('carrier_mcc', network?.carrier?.mcc);
+      put('carrier_mnc', network?.carrier?.mnc);
+      put('text_size', display?.textSize);
+      put('dark_mode', display?.darkMode);
+      put('high_contrast', display?.highContrast);
+      put('reduce_motion', display?.reduceMotion);
+      put('package_name', appInfo?.packageName);
+      put('is_physical_device', tier?.isPhysicalDevice);
+      put('installer_package', appInfo?.installerStore ?? pkg?.installer);
+      put('install_time', appInfo?.installTime ?? pkg?.firstInstallTime);
+      put('update_time', appInfo?.updateTime ?? pkg?.lastUpdateTime);
+      put('referrer_click_ts', referrer.clickTs);
+      put('install_begin_ts', referrer.installBeginTs);
+      put('web_user_agent', webUserAgent);
+      put('meta_referrer', meta?.referrer);
+      put('meta_referrer_ts', meta?.ts);
+      put('meta_referrer_is_ct', meta?.isCt);
+      put('clipboard_url', clipboard.read?.url);
+      // ---- contract v2 ----
+      put('install_attempt_id', state.installAttemptId);
+      put('recovered_from', state.recoveredFrom);
+      put('attempt', state.attempt);
+      put('created_at_client', state.createdAt.toISOString());
+      put('sent_at_client', new Date(this.deps.now()).toISOString());
+      put('referrer_status', referrer.status);
+      put('referrer_attempts', referrer.attempts);
+      put('referrer_wait_ms', referrer.waitMs);
+      put('referrer_click_server_ts', referrer.clickServerTs);
+      put('install_begin_server_ts', referrer.installBeginServerTs);
+      put('install_version', referrer.installVersion);
+      put('google_play_instant', referrer.instant);
+      put('referrer_store', hasReferrer(referrer) ? referrer.store : null);
+      // A recovery is a reinstall from the server's point of view.
+      put('install_state', state.recoveredFrom ? 'reinstall' : installState);
+      put('first_install_ts', firstInstallTs);
+      put('asa_token', asaToken);
+      put('ad_id', adId && !adId.limited ? adId.id : null);
+      put('ad_tracking_limited', adId ? (adId.limited ?? false) : null);
+      return b;
+    };
+
+    const response = await this.postInstallWithRetry(buildBody);
+    return {
+      response,
+      referrer,
+      lateReferrer: referrerRead.late,
+      lateClipboard: clipboard.late,
+      clipboard: clipboard.read,
+    };
+  }
+
+  /** Two attempts with jittered backoff; Retry-After honoured up to 10 s.
+   *  4xx other than 408/429 are not retried in this process. */
+  private async postInstallWithRetry(body: () => Json): Promise<DectogAppInstallResponse> {
+    let last: unknown = null;
+    for (let attempt = 1; attempt <= INSTALL_POST_ATTEMPTS; attempt++) {
+      try {
+        const json = await this.api('POST', '/api/v1/app-installs', {
+          body: body(),
+          failure: 'Failed to log app install',
+          timeoutMs: INSTALL_POST_TIMEOUT_MS,
+        });
+        return parseInstallResponse(json as Json);
+      } catch (e) {
+        last = e;
+        if (!(e instanceof DectogError)) throw DectogError.network(`Network error while logging app install: ${String(e)}`);
+        const decision = installRetryDecision(e.statusCode);
+        if (decision !== 'retryNow' || attempt === INSTALL_POST_ATTEMPTS) throw e;
+        const retryAfter = typeof e.details?.retry_after_ms === 'number' ? (e.details.retry_after_ms as number) : null;
+        if (retryAfter != null && retryAfter > MAX_IN_PROCESS_RETRY_AFTER_MS) throw e;
+        const delay = retryAfter ?? backoffDelayMs(attempt);
+        this.log(`Install POST failed (${e.statusCode ?? 'network'}), retrying in ${delay} ms`);
+        await sleep(delay);
+      }
+    }
+    throw last instanceof Error ? last : DectogError.network('Failed to log app install');
+  }
+
+  // ---- late claims ----
+
+  /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
+   *  after the registration. An upgraded verdict is emitted again. Null on
+   *  404 (nothing left to upgrade). */
+  private async claim(installId: string, body: Json): Promise<DectogAppInstallResponse | null> {
+    try {
+      const json = await this.api('POST', `/api/v1/app-installs/${encodeURIComponent(installId)}/claim`, {
+        body,
+        failure: 'Failed to claim install signal',
+        timeoutMs: INSTALL_POST_TIMEOUT_MS,
+      });
+      const verdict = parseInstallResponse(json as Json);
+      this.log(`Install claim (${String(body.claim_source)}): ${verdict.claim} ${verdict.claimReason ?? ''}`);
+      if (verdict.claim === 'upgraded') this.emitInstall(verdict);
+      return verdict;
+    } catch (e) {
+      if (e instanceof DectogError && e.statusCode === 404) return null;
+      throw e;
+    }
+  }
+
+  private get trackedInstallId(): string | null {
+    return this.lastInstallId ?? this.installState.current?.installId ?? this.sdkState.installId;
+  }
+
+  /** A referrer read that finished after the registration; marked claimed
+   *  only once the server acknowledged it. */
+  private async claimReferrer(referrer: ReferrerResult): Promise<void> {
+    const installId = this.trackedInstallId;
+    if (!installId || !this.config || this.installState.current?.referrerClaimed) return;
+    if (!(hasReferrer(referrer) || isDefinitiveStatus(referrer.status))) return;
+    try {
+      const body: Json = {
+        claim_source: 'late_referrer',
+        referrer_status: referrer.status,
+        referrer_attempts: referrer.attempts,
+        referrer_wait_ms: referrer.waitMs,
+      };
+      if (hasReferrer(referrer)) {
+        body.install_referrer = referrer.referrer;
+        body.referrer_store = referrer.store;
+      }
+      if (referrer.clickTs != null) body.referrer_click_ts = referrer.clickTs;
+      if (referrer.installBeginTs != null) body.install_begin_ts = referrer.installBeginTs;
+      if (referrer.clickServerTs != null) body.referrer_click_server_ts = referrer.clickServerTs;
+      if (referrer.installBeginServerTs != null) body.install_begin_server_ts = referrer.installBeginServerTs;
+      if (referrer.installVersion != null) body.install_version = referrer.installVersion;
+      if (referrer.instant != null) body.google_play_instant = referrer.instant;
+      if (this.installState.current) body.attempt = this.installState.current.attempt;
+      const verdict = await this.claim(installId, body);
+      // 200 or 404: the question is settled either way.
+      await this.installState.markReferrerClaimed(referrer.status);
+      if (!verdict) this.log('Install claim: unknown install, referrer retries stopped');
+    } catch (e) {
+      this.log(`Late referrer claim failed, will retry next launch: ${String(e)}`);
+    }
+  }
+
+  /** A DecTog URL from the pasteboard (alert answered late) or the paste
+   *  control. An upgraded verdict clears the pasteboard, against the
+   *  mark of the read that found it. */
+  private async claimClipboard(link: PastedLink, source: 'clipboard' | 'paste_control'): Promise<void> {
+    const installId = this.trackedInstallId;
+    if (!installId) {
+      this.pendingPaste = link;
+      return;
+    }
+    try {
+      const verdict = await this.claim(installId, { claim_source: source, clipboard_url: link.url });
+      if (verdict?.claim === 'upgraded') void this.pasteboard.clearIfUnchanged(link.mark);
+    } catch (e) {
+      this.log(`Clipboard claim failed: ${String(e)}`);
+    }
+  }
+
+  /** What `DectogPasteButton` pasted (iOS 16+ UIPasteControl).
+   *  @internal The paste button calls it. */
+  handlePastedUrl(url: string): void {
+    const uri = parseUri(url);
+    if (!uri || !uri.scheme || !this.config || !this.sdkState.enabled) return;
+    if (!this.parseLink(uri)) {
+      this.log('Paste control: not a DecTog link, ignored');
+      return;
+    }
+    if (!PasteboardGate.carriesClickTag(url)) {
+      this.log('Paste control: the link names no click, not sent');
+      return;
+    }
+    void (async () => {
+      const link = { url: url.trim(), mark: await this.pasteboard.remember() };
+      await this.claimClipboard(link, 'paste_control');
+    })();
+  }
+
+  /** Follow-ups for an install registered by an earlier launch: a referrer
+   *  that was not definitive (up to five launches), an AdServices token that
+   *  was not ready. */
+  private async maybeLateClaim(): Promise<void> {
+    const config = this.config;
+    if (!config || this.registeredThisProcess || !this.sdkState.enabled) return;
+    try {
+      const state = this.installState.current;
+      if (!state || state.status !== 'tracked') return;
+      const installId = state.installId ?? this.trackedInstallId;
+      if (!installId) return;
+      if (this.isAndroid && !state.referrerClaimed && state.referrerLaunches < MAX_REFERRER_LAUNCHES) {
+        await this.installState.bumpReferrerLaunches();
+        const read = await readInstallReferrer({
+          isAndroid: true,
+          timeoutMs: config.installReferrerTimeoutMs,
+          oemStores: this.oemStoreReferrers(config),
+          provider: config.installReferrerProvider,
+          native: (timeoutMs, stores) => native.installReferrers(timeoutMs, stores),
+          now: this.deps.now,
+        });
+        if (hasReferrer(read.result) || isDefinitiveStatus(read.result.status)) await this.claimReferrer(read.result);
+        else if (read.late) void read.late.then((r) => this.claimReferrer(r));
+      }
+      if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
+        const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
+        if (token) {
+          try {
+            await this.claim(installId, { claim_source: 'late_referrer', asa_token: token });
+            await this.installState.markAsaClaimed();
+          } catch (e) {
+            this.log(`AdServices token claim failed, will retry next launch: ${String(e)}`);
+          }
+        }
+      }
+    } catch (e) {
+      this.log(`Late claim skipped: ${String(e)}`);
+    }
+  }
+
+  /**
+   * Whether this launch's pasteboard read would show the iOS 16+ paste
+   * alert, so the app can explain it first. Callable before `initialize`;
+   * [collect] stands in for the config's until then. Always false on Android.
+   */
+  async willShowPasteboardPrompt(options: { collect?: DectogCollection[] } = {}): Promise<boolean> {
+    const env = this.env ?? safeEnvironment(this.deps.environment);
+    if (env?.os !== 'ios') return false;
+    const setting = options.collect ? options.collect.includes('pasteboard') : this.config ? pasteboardSetting(this.config) : null;
+    if (!resolveReadClipboard(setting ?? this.sdkConfig.config?.readClipboardOnInstall, true)) return false;
+    // iOS 15 shows a passive banner; the alert is iOS 16+.
+    const info = await guard(() => native.deviceInfo());
+    const major = Number.parseInt(info?.osVersion ?? '', 10);
+    if (!Number.isFinite(major) || major < 16) return false;
+    try {
+      const state = this.installState.current ?? (await this.installState.load());
+      if (state?.status === 'tracked') return false;
+      return (await withTimeout(native.pasteboardHasUrl(), AUX_TIMEOUT_MS)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ============================================================
+  // Post-install events
+  // ============================================================
+
+  private async startTelemetry(): Promise<void> {
+    try {
+      this.lastInstallId ??= this.sdkState.installId;
+      if (this.sdkState.enabled) {
+        this.eventQueue.start((batch) => this.postEventsBatch(batch));
+        void this.eventQueue.flush();
+      }
+      if (this.config && collectsDeviceTier(this.config) && this.sdkState.enabled) void this.sendDevicePing();
+    } catch (e) {
+      this.log(`Telemetry start-up skipped: ${String(e)}`);
+    }
+  }
+
+  private async deviceIdForTelemetry(): Promise<string | null> {
+    if (this.lastDeviceId) return this.lastDeviceId;
+    const config = this.config;
+    if (!config || !collectsDeviceTier(config)) return null;
+    const id = await guard(() => native.deviceId(config.persistDeviceId));
+    if (id) this.lastDeviceId = id;
+    return id;
+  }
+
+  /** Marks the device active today, for retention. The server keeps one
+   *  row per device per UTC day, so the first ping of the day is the only
+   *  one sent; the day is remembered once the server took it. */
+  private async sendDevicePing(): Promise<void> {
+    if (!this.sdkState.enabled) return;
+    const today = new Date(this.deps.now()).toISOString().slice(0, 10);
+    if (this.sdkState.pingDay === today) return;
+    const deviceId = await this.deviceIdForTelemetry();
+    if (!deviceId) return;
+    const appVersion = (await guard(() => this.appInfo(), 3000))?.version ?? null;
+    const status = await this.post('/api/v1/device-ping', {
+      device_id: deviceId,
+      ...(appVersion ? { app_version: appVersion } : {}),
+      os: this.os,
+    });
+    if (status != null && status >= 200 && status < 300) await this.sdkState.setPingDay(today);
+  }
+
+  /** One batch to POST /api/v1/events. A 4xx other than 401/408/429 drops
+   *  it (it can never succeed and must not wedge the queue). */
+  private async postEventsBatch(batch: QueuedEvent[]): Promise<EventSendOutcome> {
+    try {
+      const deviceId = await this.deviceIdForTelemetry();
+      const raw = JSON.stringify({
+        ...(deviceId ? { device_id: deviceId } : {}),
+        ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
+        events: batch,
+      });
+      const res = await this.send('POST', '/api/v1/events', raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, 'Failed to send events');
+      const text = await res.text().catch(() => '');
+      if (res.status >= 200 && res.status < 300) {
+        try {
+          const result = JSON.parse(text) as Json;
+          if (Array.isArray(result.rejected) && result.rejected.length)
+            this.log(`Events rejected by the server: ${JSON.stringify(result.rejected)}`);
+          // The server no longer knows this install.
+          if (result.action === 'reregister') void this.recoverInstall();
+        } catch {
+          // A 2xx without a body: still sent.
+        }
+        return 'sent';
+      }
+      if (shouldDropEventBatch(res.status)) {
+        this.log(`Event batch rejected (${res.status}), dropped: ${text}`);
+        return 'drop';
+      }
+      return 'retry';
+    } catch {
+      return 'retry';
+    }
+  }
+
+  /** Queue an event with the customer, the device clock, the re-engagement
+   *  context and this process's session. While collection is off the
+   *  queue holds it on the device. */
+  private async enqueueEvent(event: Json): Promise<void> {
+    this.ensureInitialized();
+    const customerId = this.sdkState.customerId;
+    const lastOpen = this.sdkState.lastOpen;
+    await this.eventQueue.enqueue({
+      ...event,
+      ...(customerId != null && event.customer_id == null ? { customer_id: customerId } : {}),
+      client_timestamp: new Date(this.deps.now()).toISOString(),
+      ...(lastOpen
+        ? {
+            open_slug: lastOpen.slug,
+            ...(lastOpen.clickId ? { open_click_id: lastOpen.clickId } : {}),
+            open_at: lastOpen.openedAt.toISOString(),
+          }
+        : {}),
+      session_id: this.sessionId,
+    });
+  }
+
+  /** Name the user; later events carry the id until `logout()`. The first
+   *  identify of a new user on a fresh install is their signup lead. An
+   *  identify with the same fields as the last one is skipped. */
+  async identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void> {
+    this.ensureInitialized();
+    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null]);
+    if (key === this.sdkState.lastIdentify) return;
+    await this.sdkState.setCustomerId(input.customerId, this.sdkState.enabled ? key : null);
+    await this.enqueueEvent({
+      type: 'identify',
+      customer_id: input.customerId,
+      ...(input.name != null ? { name: input.name } : {}),
+      ...(input.email != null ? { email: input.email } : {}),
+      ...(input.phone != null ? { phone: input.phone } : {}),
+    });
+  }
+
+  /** A purchase, renewal, refund or cancel. With `transactionId` and
+   *  `store` one purchase reported twice counts once. */
+  async trackConversion(c: DectogConversion): Promise<void> {
+    const type = c.transactionType ?? 'purchase';
+    const e: Json = { type: 'conversion', event_name: c.eventName ?? type, revenue: c.revenue };
+    if (c.currency != null) e.currency = c.currency;
+    if (c.productId != null) e.product_id = c.productId;
+    if (c.transactionId != null) e.transaction_id = c.transactionId;
+    if (c.originalTransactionId != null) e.original_transaction_id = c.originalTransactionId;
+    if (c.store != null) e.store = c.store;
+    if (c.purchaseType != null) e.purchase_type = c.purchaseType;
+    if (c.quantity != null) e.quantity = c.quantity;
+    if (c.appStoreJws != null) e.app_store_jws = c.appStoreJws;
+    e.transaction_type = type;
+    if (c.metadata != null) e.metadata = c.metadata;
+    await this.enqueueEvent(e);
+  }
+
+  /** A custom event; [data] becomes its metadata. */
+  async trackEvent(eventName: string, data?: Json): Promise<void> {
+    await this.enqueueEvent({ type: 'custom', event_name: eventName, ...(data != null ? { metadata: data } : {}) });
+  }
+
+  /**
+   * A screen the app showed. Screen views count in no event total; the
+   * dashboard lists the screens people reached after a link opened the app.
+   * [name] is cut to 200 characters; [params] keeps strings (cut to 256),
+   * finite numbers and booleans. Keep personal data out of both.
+   */
+  async trackScreenView(name: string, params?: Record<string, unknown>): Promise<void> {
+    let screen = name.trim();
+    if (!screen) {
+      this.log('trackScreenView: an empty screen name is not reported');
+      return;
+    }
+    if (screen.length > MAX_SCREEN_NAME_LENGTH) screen = sliceChars(screen, MAX_SCREEN_NAME_LENGTH);
+    const kept = screenParams(params);
+    const previous = this.lastScreen;
+    await this.enqueueEvent({
+      type: 'screen_view',
+      event_name: screen,
+      ...(previous != null || kept != null
+        ? { metadata: { ...(previous != null ? { previous_screen: previous } : {}), ...(kept ? { params: kept } : {}) } }
+        : {}),
+    });
+    this.lastScreen = screen;
+  }
+
+  /**
+   * Report every screen a React Navigation or Expo Router container
+   * shows (`trackScreenView` per screen, 350 ms debounce, name only unless
+   * `captureParams` allows params). Call it once the container is ready and
+   * keep the subscription.
+   */
+  trackNavigation(ref: NavigationRefLike | null | undefined, options?: ScreenTrackingOptions): DectogSubscription {
+    return trackNavigation(ref, (name, params) => this.trackScreenView(name, params), options);
+  }
+
+  /** Send up to 100 queued events now. */
+  async flush(): Promise<void> {
+    this.ensureInitialized();
+    await this.eventQueue.flush();
+  }
+
+  /** Flush, then forget the customer id. */
+  async logout(): Promise<void> {
+    this.ensureInitialized();
+    await this.eventQueue.flush();
+    await this.sdkState.setCustomerId(null);
+  }
+
+  /**
+   * Collection consent, persisted. `false`: no request of the SDK's own and
+   * no pasteboard read; events wait on the device (up to seven days) and a
+   * link's click and open wait in memory. `true`: the held events, the
+   * install registration if it never ran, and the held link reports go out.
+   * The app's own calls (createLink, resolveLink, …) are not affected.
+   */
+  async setEnabled(enabled: boolean): Promise<void> {
+    this.ensureInitialized();
+    const was = this.sdkState.enabled;
+    await this.sdkState.setEnabled(enabled);
+    if (!enabled) {
+      this.consentGeneration++;
+      this.parkedLinks = [];
+      this.eventQueue.stop();
+      return;
+    }
+    if (was) return;
+    this.eventQueue.start((batch) => this.postEventsBatch(batch));
+    void this.eventQueue.flush();
+    void this.loadSdkConfig();
+    void this.trackAppInstallIfNeeded().catch((e) => this.log(`Install registration after setEnabled(true) failed: ${String(e)}`));
+    void this.replayParkedLinks();
+    if (this.config && collectsDeviceTier(this.config)) void this.sendDevicePing();
+  }
+
+  async isEnabled(): Promise<boolean> {
+    this.ensureInitialized();
+    return this.sdkState.enabled;
+  }
+
+  /** The install verdict: the one this process received, else pulled from
+   *  the server by device id (device tier) or install id. Null when the
+   *  server knows no install for this device. */
+  async getAttributionData(): Promise<DectogAppInstallResponse | null> {
+    this.ensureInitialized();
+    if (this.currentInstall) return this.currentInstall;
+    if (!this.sdkState.enabled) return null;
+    const deviceId = await this.deviceIdForTelemetry();
+    const installId = this.trackedInstallId;
+    const query = deviceId ? `device_id=${encodeURIComponent(deviceId)}` : installId ? `install_id=${encodeURIComponent(installId)}` : null;
+    if (!query) return null;
+    try {
+      const verdict = parseInstallResponse(
+        (await this.api('GET', `/api/v1/attribution?${query}`, { failure: 'Failed to fetch attribution' })) as Json,
+      );
+      this.lastInstallId ??= verdict.installId;
+      void this.sdkState.setInstallId(verdict.installId);
+      return verdict;
+    } catch (e) {
+      if (e instanceof DectogError && e.statusCode === 404) {
+        // An install id the server lost: register again.
+        if (e.code === 'install_not_found') void this.recoverInstall();
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  /** The server answered `install_not_found` for the install id held:
+   *  reset the sentinel and register again with `recovered_from`. */
+  private async recoverInstall(): Promise<void> {
+    const lost = this.trackedInstallId;
+    if (!lost || this.recovering || !this.sdkState.enabled) return;
+    this.recovering = true;
+    try {
+      if (!(await this.installState.beginRecovery(lost, new Date(this.deps.now())))) return;
+      this.log(`The server no longer knows install ${lost}: registering again`);
+      this.lastInstallId = null;
+      await this.sdkState.setInstallId(null);
+      this.installTracking = null;
+      await this.trackAppInstallIfNeeded();
+    } catch (e) {
+      this.log(`Install recovery failed: ${String(e)}`);
+    } finally {
+      this.recovering = false;
+    }
+  }
+}
+
+function safeEnvironment(make: () => HostEnvironment): HostEnvironment | null {
+  try {
+    return make();
+  } catch {
+    return null;
+  }
+}
+
+/** The SDK. `import Dectog from 'react-native-dectog'`. */
+export const Dectog = new DectogSdk();

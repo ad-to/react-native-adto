@@ -1,0 +1,26 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'app.dectog.reactnative'
+version = '1.0.0'
+
+android {
+  namespace "app.dectog.reactnative"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // Google Play Install Referrer: Google's own AIDL client, no Play services
+  // and no permission. Samsung Galaxy Store and Xiaomi GetApps are reached by
+  // reflection (app.dectog.core.InstallReferrers): an app that ships through
+  // those stores adds their library itself.
+  implementation 'com.android.installreferrer:installreferrer:2.2'
+}

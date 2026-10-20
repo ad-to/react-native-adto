@@ -1,0 +1,80 @@
+{
+  "name": "react-native-dectog",
+  "version": "1.0.0",
+  "description": "DecTog for React Native and Expo: deep links, deferred deep links and install attribution on your own infrastructure.",
+  "main": "build/index.js",
+  "types": "build/index.d.ts",
+  "license": "MIT",
+  "author": "DecTog <hello@dectog.com>",
+  "homepage": "https://docs.dectog.com",
+  "repository": "https://github.com/DecTog/react-native-dectog",
+  "bugs": {
+    "url": "https://github.com/DecTog/react-native-dectog/issues"
+  },
+  "keywords": [
+    "react-native",
+    "expo",
+    "deep-linking",
+    "deferred-deep-link",
+    "attribution",
+    "dectog"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc -p plugin/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p plugin/tsconfig.json --noEmit",
+    "test": "jest",
+    "sync": "bash tool/sync_shared.sh",
+    "sync:check": "bash tool/sync_shared.sh --check",
+    "llms": "node tool/gen_llms.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  },
+  "devDependencies": {
+    "@react-native/jest-preset": "^0.86.3",
+    "@types/jest": "^30.0.0",
+    "@types/react": "~19.2.2",
+    "expo": "~57.0.29",
+    "jest": "^30.5.2",
+    "jest-expo": "~57.0.6",
+    "prettier": "^3.9.10",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "react-test-renderer": "19.2.3",
+    "typescript": "~7.0.2"
+  },
+  "files": [
+    "build",
+    "src",
+    "plugin/build",
+    "app.plugin.js",
+    "android/build.gradle",
+    "android/src/main",
+    "ios/*.podspec",
+    "ios/*.swift",
+    "ios/Shared",
+    "ios/PrivacyInfo.xcprivacy",
+    "expo-module.config.json",
+    "llms.txt",
+    "doc",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "!**/__tests__"
+  ],
+  "jest": {
+    "preset": "jest-expo",
+    "roots": [
+      "<rootDir>/test",
+      "<rootDir>/plugin/src"
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "/example/"
+    ]
+  }
+}

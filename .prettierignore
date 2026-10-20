@@ -1,0 +1,11 @@
+build/
+plugin/build/
+node_modules/
+example/ios/
+example/android/
+example/.expo/
+test/fixtures/
+llms.txt
+package-lock.json
+example/package-lock.json
+*.md

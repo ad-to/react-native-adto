@@ -1,0 +1,48 @@
+name: Publish
+
+# Runs on a version tag. npm's trusted publishing must be set up for the
+# package first (npmjs.com → the package's settings → Trusted publisher:
+# GitHub Actions, this repository, workflow publish.yml, environment npm),
+# and npm only trusts a workflow for a package that already exists, so the
+# first version is published by hand. See RELEASING.md.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: read
+
+# The Ubuntu image is pinned, as in ci.yml.
+jobs:
+  publish:
+    name: Check the tag, test, build, publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # OIDC for npm trusted publishing; no long-lived token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Compare tag, package.json, src/version.ts and CHANGELOG.md
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg=$(node -p "require('./package.json').version")
+          ts=$(sed -n "s/^export const SDK_VERSION = '\(.*\)';/\1/p" src/version.ts)
+          changelog=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' CHANGELOG.md | head -n1)
+          echo "tag=$tag package.json=$pkg version.ts=$ts changelog=$changelog"
+          test "$tag" = "$pkg" && test "$tag" = "$ts" && test "$tag" = "$changelog"
+      # Trusted publishing needs npm 11.5.1 or newer.
+      - name: npm is new enough
+        run: |
+          v=$(npm --version)
+          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1)' "$v" || { echo "npm $v is older than 11.5.1"; exit 1; }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm publish --provenance --access public

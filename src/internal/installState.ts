@@ -1,0 +1,286 @@
+import { SDK_VERSION } from '../version';
+import type { StateFiles } from './storage';
+import { uuidV4 } from './uuid';
+
+/**
+ * Install sentinel v2 — the SDK's record of the first-launch registration,
+ * the same file and fields as every DecTog SDK (`.dectog_install.json`):
+ *
+ *  - `install_attempt_id`: the idempotency key sent with every attempt, so a
+ *    launch that died after the server wrote the row gets the stored verdict
+ *    back instead of a second install;
+ *  - `package_first_install_ts`: the package's first-install time when the
+ *    file was written; a restored backup no longer matches and the flow
+ *    starts over;
+ *  - `attempt` / `abandoned`: ten launches without a success and the SDK
+ *    stops trying;
+ *  - `referrer_claimed` and friends: a non-definitive Play referrer is
+ *    re-read on later launches, and marked claimed only once the server
+ *    acknowledged it.
+ */
+export type InstallStatus = 'pending' | 'tracked' | 'failed' | 'abandoned';
+
+export type InstallState = {
+  status: InstallStatus;
+  installAttemptId: string;
+  attempt: number;
+  createdAt: Date;
+  attemptedAt: Date | null;
+  trackedAt: Date | null;
+  lastAttemptAt: Date | null;
+  lastError: string | null;
+  installId: string | null;
+  packageFirstInstallTs: number | null;
+  referrerClaimed: boolean;
+  referrerStatus: string | null;
+  referrerLaunches: number;
+  asaClaimed: boolean;
+  /** The install id the server lost; this registration replaces it. */
+  recoveredFrom: string | null;
+  pluginVersion: string;
+};
+
+export type InstallDecision =
+  | { kind: 'start'; state: InstallState }
+  | { kind: 'inFlight'; state: InstallState }
+  | { kind: 'alreadyTracked'; state: InstallState }
+  | { kind: 'abandoned'; state: InstallState };
+
+const VERSION = 2;
+export const INSTALL_FILE = '.dectog_install.json';
+/** How long a `pending` claim suppresses a re-POST. */
+export const PENDING_CLAIM_TTL_MS = 5 * 60_000;
+/** Cross-launch cap on install POST attempts. */
+export const MAX_ATTEMPTS = 10;
+/** How many later launches re-read a non-definitive referrer. */
+export const MAX_REFERRER_LAUNCHES = 5;
+const STATUSES: InstallStatus[] = ['pending', 'tracked', 'failed', 'abandoned'];
+
+function toJson(s: InstallState): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    v: VERSION,
+    status: s.status,
+    install_attempt_id: s.installAttemptId,
+    attempt: s.attempt,
+    created_at: s.createdAt.toISOString(),
+  };
+  if (s.attemptedAt) out.attempted_at = s.attemptedAt.toISOString();
+  if (s.trackedAt) out.tracked_at = s.trackedAt.toISOString();
+  if (s.lastAttemptAt) out.last_attempt_at = s.lastAttemptAt.toISOString();
+  if (s.lastError != null) out.last_error = s.lastError;
+  if (s.installId != null) out.install_id = s.installId;
+  if (s.packageFirstInstallTs != null) out.package_first_install_ts = s.packageFirstInstallTs;
+  out.referrer_claimed = s.referrerClaimed;
+  if (s.referrerStatus != null) out.referrer_status = s.referrerStatus;
+  out.referrer_launches = s.referrerLaunches;
+  out.asa_claimed = s.asaClaimed;
+  if (s.recoveredFrom != null) out.recovered_from = s.recoveredFrom;
+  out.plugin_version = s.pluginVersion;
+  return out;
+}
+
+/** Null for anything that is not a well-formed v2 sentinel. */
+export function installStateFromJson(j: unknown): InstallState | null {
+  if (j == null || typeof j !== 'object' || Array.isArray(j)) return null;
+  const o = j as Record<string, unknown>;
+  if (o.v !== VERSION) return null;
+  const status = STATUSES.find((s) => s === o.status);
+  const id = o.install_attempt_id;
+  const date = (v: unknown) => {
+    if (typeof v !== 'string') return null;
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? new Date(t) : null;
+  };
+  const createdAt = date(o.created_at);
+  if (!status || typeof id !== 'string' || !id || !createdAt) return null;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null);
+  return {
+    status,
+    installAttemptId: id,
+    attempt: num(o.attempt) ?? 1,
+    createdAt,
+    attemptedAt: date(o.attempted_at),
+    trackedAt: date(o.tracked_at),
+    lastAttemptAt: date(o.last_attempt_at),
+    lastError: typeof o.last_error === 'string' ? o.last_error : null,
+    installId: typeof o.install_id === 'string' ? o.install_id : null,
+    packageFirstInstallTs: num(o.package_first_install_ts),
+    referrerClaimed: o.referrer_claimed === true,
+    referrerStatus: typeof o.referrer_status === 'string' ? o.referrer_status : null,
+    referrerLaunches: num(o.referrer_launches) ?? 0,
+    asaClaimed: o.asa_claimed === true,
+    recoveredFrom: typeof o.recovered_from === 'string' ? o.recovered_from : null,
+    pluginVersion: typeof o.plugin_version === 'string' ? o.plugin_version : SDK_VERSION,
+  };
+}
+
+export class InstallStateStore {
+  private state: InstallState | null = null;
+
+  constructor(private readonly files: StateFiles) {}
+
+  /** The in-memory copy after load() / begin() (null until then). */
+  get current(): InstallState | null {
+    return this.state;
+  }
+
+  /**
+   * Read the sentinel. A [packageFirstInstallTs] that no longer matches the
+   * stored one is a restored backup: treated as no sentinel, and removed.
+   * Any unreadable file is no sentinel too: with the idempotency key a
+   * repeated POST is harmless, a skipped install is a lost attribution.
+   */
+  async load(packageFirstInstallTs?: number | null): Promise<InstallState | null> {
+    try {
+      const raw = await this.files.read(INSTALL_FILE);
+      if (raw == null) return (this.state = null);
+      const s = installStateFromJson(JSON.parse(raw));
+      if (!s) return (this.state = null);
+      if (packageFirstInstallTs != null && s.packageFirstInstallTs != null && s.packageFirstInstallTs !== packageFirstInstallTs) {
+        await this.files.remove(INSTALL_FILE).catch(() => false);
+        return (this.state = null);
+      }
+      return (this.state = s);
+    } catch {
+      return (this.state = null);
+    }
+  }
+
+  /** Decide what this launch does, and claim the attempt (`pending`) when it should run. */
+  async begin(packageFirstInstallTs?: number | null, now: Date = new Date()): Promise<InstallDecision> {
+    const existing = await this.load(packageFirstInstallTs);
+    if (!existing) {
+      const fresh: InstallState = {
+        status: 'pending',
+        installAttemptId: uuidV4(),
+        attempt: 1,
+        createdAt: now,
+        attemptedAt: now,
+        trackedAt: null,
+        lastAttemptAt: null,
+        lastError: null,
+        installId: null,
+        packageFirstInstallTs: packageFirstInstallTs ?? null,
+        referrerClaimed: false,
+        referrerStatus: null,
+        referrerLaunches: 0,
+        asaClaimed: false,
+        recoveredFrom: null,
+        pluginVersion: SDK_VERSION,
+      };
+      await this.persist(fresh);
+      return { kind: 'start', state: fresh };
+    }
+    switch (existing.status) {
+      case 'tracked':
+        return { kind: 'alreadyTracked', state: existing };
+      case 'abandoned':
+        return { kind: 'abandoned', state: existing };
+      case 'pending': {
+        const at = existing.attemptedAt;
+        if (at && now.getTime() - at.getTime() < PENDING_CLAIM_TTL_MS && now.getTime() >= at.getTime()) {
+          return { kind: 'inFlight', state: existing };
+        }
+        return this.retry(existing, now);
+      }
+      case 'failed':
+        return this.retry(existing, now);
+    }
+  }
+
+  /** The server no longer knows [lostInstallId]: the next registration
+   *  gets a new attempt id, names the lost id as `recovered_from` and is a
+   *  reinstall. A second signal for the same id is a no-op. */
+  async beginRecovery(lostInstallId: string, now: Date = new Date()): Promise<boolean> {
+    const existing = this.state ?? (await this.load());
+    if (existing?.recoveredFrom === lostInstallId) return false;
+    await this.persist({
+      status: 'failed',
+      installAttemptId: uuidV4(),
+      attempt: 0,
+      createdAt: now,
+      attemptedAt: null,
+      trackedAt: null,
+      lastAttemptAt: null,
+      lastError: null,
+      installId: null,
+      packageFirstInstallTs: existing?.packageFirstInstallTs ?? null,
+      referrerClaimed: existing?.referrerClaimed ?? false,
+      referrerStatus: existing?.referrerStatus ?? null,
+      referrerLaunches: 0,
+      asaClaimed: existing?.asaClaimed ?? false,
+      recoveredFrom: lostInstallId,
+      pluginVersion: SDK_VERSION,
+    });
+    return true;
+  }
+
+  private async retry(existing: InstallState, now: Date): Promise<InstallDecision> {
+    if (existing.attempt >= MAX_ATTEMPTS) {
+      const gone: InstallState = { ...existing, status: 'abandoned', lastAttemptAt: now };
+      await this.persist(gone);
+      return { kind: 'abandoned', state: gone };
+    }
+    const next: InstallState = { ...existing, status: 'pending', attempt: existing.attempt + 1, attemptedAt: now };
+    await this.persist(next);
+    return { kind: 'start', state: next };
+  }
+
+  async markTracked(input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null }, now: Date = new Date()) {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = {
+      ...s,
+      status: 'tracked',
+      trackedAt: now,
+      installId: input.installId ?? s.installId,
+      referrerClaimed: input.referrerClaimed,
+      referrerStatus: input.referrerStatus ?? s.referrerStatus,
+      lastError: null,
+    };
+    await this.persist(next);
+    return next;
+  }
+
+  async markFailed(error: string, now: Date = new Date()) {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = { ...s, status: 'failed', lastAttemptAt: now, lastError: error.length > 512 ? error.slice(0, 512) : error };
+    await this.persist(next);
+    return next;
+  }
+
+  /** Ack-gated: only after the server answered 200 (or 404) for the claim. */
+  async markReferrerClaimed(status: string | null) {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = { ...s, referrerClaimed: true, referrerStatus: status ?? s.referrerStatus };
+    await this.persist(next);
+    return next;
+  }
+
+  async bumpReferrerLaunches() {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = { ...s, referrerLaunches: s.referrerLaunches + 1 };
+    await this.persist(next);
+    return next;
+  }
+
+  async markAsaClaimed() {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = { ...s, asaClaimed: true };
+    await this.persist(next);
+    return next;
+  }
+
+  private async persist(state: InstallState): Promise<void> {
+    this.state = state;
+    try {
+      await this.files.write(INSTALL_FILE, JSON.stringify(toJson(state)));
+    } catch {
+      // Best effort: the in-memory state still drives this process.
+    }
+  }
+}

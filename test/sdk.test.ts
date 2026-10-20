@@ -1,0 +1,724 @@
+import { createHash, createHmac } from 'crypto';
+import type { DectogSdk } from '../src/Dectog';
+import type { DectogLinkClick } from '../src/models/click';
+import type { DectogAppInstallResponse } from '../src/models/install';
+import { setNativeModuleForTest } from '../src/internal/native';
+import { SDK_VERSION } from '../src/version';
+import { config, Harness, wire } from './harness';
+
+let h: Harness;
+let sdk: DectogSdk;
+
+beforeEach(() => {
+  h = new Harness();
+  sdk = h.sdk();
+});
+afterEach(async () => {
+  await sdk.dispose().catch(() => undefined);
+  setNativeModuleForTest(null);
+});
+
+describe('the first launch', () => {
+  it('registers the install once, signed and identified, and emits the verdict', async () => {
+    const verdicts: DectogAppInstallResponse[] = [];
+    sdk.onAppInstalled((v) => verdicts.push(v));
+    await sdk.initialize(config);
+    await h.settle();
+    const installs = h.requests.filter((r) => r.path === '/api/v1/app-installs');
+    expect(installs).toHaveLength(1);
+    const r = installs[0];
+    expect(r.headers['x-dectog-sdk']).toBe(`react-native-dectog/${SDK_VERSION}`);
+    expect(r.headers.authorization).toBe(`Bearer ${config.apiKey}`);
+    // The signature verifies like the worker's verifySdkSignature.
+    const ts = r.headers['x-dectog-timestamp'];
+    const mac = createHmac('sha256', config.apiKey)
+      .update(`${ts}.${createHash('sha256').update(r.body).digest('hex')}`)
+      .digest('hex');
+    expect(r.headers['x-dectog-signature']).toBe(`v1=${mac}`);
+    const body = JSON.parse(r.body);
+    expect(body).toMatchObject({
+      app_platform: 'react_native',
+      app_version: '1.0.0',
+      os: 'android',
+      os_version: '16',
+      language: 'en_US',
+      device_id: 'android-id-1',
+      device_model: 'Pixel 9',
+      screen_width: '1080',
+      screen_height: '2424',
+      screen_density: '2.625',
+      connectivity_type: 'wifi',
+      package_name: 'app.dectog.harness',
+      attempt: 1,
+      referrer_status: 'organic',
+      install_state: 'install',
+    });
+    expect(body.install_attempt_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body.metadata).toMatchObject({ react_native_dectog_version: SDK_VERSION, logged_via: 'react_native_sdk_auto' });
+    expect(verdicts).toHaveLength(1);
+    expect(sdk.currentAppInstall?.matched).toBe(false);
+  });
+
+  it('a later launch does not register again', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.requests.filter((r) => r.path === '/api/v1/app-installs')).toHaveLength(1);
+  });
+
+  it('a 503 is retried in the same process with the same attempt id', async () => {
+    h.responses['/api/v1/app-installs'] = [
+      { status: 503, body: '', headers: { 'retry-after': '0' } },
+      { body: wire('install-verdict-matched') },
+    ];
+    await sdk.initialize(config);
+    await h.settle();
+    const bodies = h.bodies('/api/v1/app-installs');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0].install_attempt_id).toBe(bodies[1].install_attempt_id);
+    expect(sdk.currentAppInstall?.matched).toBe(true);
+  });
+
+  it('a 400 waits for the next launch, which retries with the same attempt id', async () => {
+    h.responses['/api/v1/app-installs'] = { status: 400, body: '{"error":{"code":"invalid_request","message":"bad","request_id":"r"}}' };
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/app-installs')).toHaveLength(1);
+    await sdk.dispose();
+    h.responses['/api/v1/app-installs'] = { body: wire('install-verdict-organic') };
+    // Past the pending-claim window of the first launch.
+    const later = Date.now() + 10 * 60_000;
+    const spy = jest.spyOn(Date, 'now').mockReturnValue(later);
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    spy.mockRestore();
+    const bodies = h.bodies('/api/v1/app-installs');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toMatchObject({ attempt: 2, install_attempt_id: bodies[0].install_attempt_id });
+  });
+});
+
+describe('links that open the app', () => {
+  it('a tapped link is reported as a click and an open, with its dec_* and utm_* values only', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring?dec_campaign=chat&utm_source=mail&email=ana%40example.com#top';
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.paths).toEqual(expect.arrayContaining(['POST /api/v1/clicks', 'POST /api/v1/app-opens', 'GET /api/v1/resolve/demo/spring']));
+    const click = h.requests.find((r) => r.path === '/api/v1/clicks')!;
+    const body = JSON.parse(click.body);
+    expect(body).toMatchObject({
+      slug: 'spring',
+      is_mobile_app: true,
+      platform: 'android',
+      link_params: { dec_campaign: 'chat' },
+      utm_source: 'mail',
+    });
+    expect(click.body).not.toContain('email');
+    expect(click.body).not.toContain('example.com');
+    expect(clicks).toHaveLength(1);
+    expect(clicks[0]).toMatchObject({ slug: 'spring', username: 'demo', inApp: false });
+    expect(clicks[0].clickParams?.campaign).toBe('chat');
+    expect(clicks[0].queryParameters.email).toBe('ana@example.com');
+    expect(clicks[0].linkResolution?.slug).toBe('spring');
+  });
+
+  it('the cold-start link is processed once, however often it arrives', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    h.open('https://demo.dectog.com/spring');
+    const initial = await sdk.getInitialLink();
+    await h.settle();
+    expect(initial?.slug).toBe('spring');
+    expect(clicks).toHaveLength(1);
+    expect(h.paths.filter((p) => p === 'POST /api/v1/clicks')).toHaveLength(1);
+  });
+
+  it('a relaunch from recents replays nothing (Android)', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    h.native.getLaunchInfo = async () => ({ fromHistory: true, hasIntentData: true });
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+    expect(await sdk.getInitialLink()).toBeNull();
+    expect(h.paths).not.toContain('POST /api/v1/clicks');
+  });
+
+  it('an auth callback is neither reported nor emitted', async () => {
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    h.open('fb1234567890://authorize/#access_token=secret');
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+    expect(h.requests.some((r) => r.body.includes('secret'))).toBe(false);
+  });
+
+  it('a custom-scheme link is named by dtg_l; an app route is not a link', async () => {
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    h.open('istoria://products/42?dtg_click=abc12345&dtg_l=demo/welcome');
+    await h.settle();
+    expect(clicks[0]).toMatchObject({ slug: 'welcome', username: 'demo' });
+    expect(JSON.parse(h.requests.find((r) => r.path === '/api/v1/clicks')!.body).click_id).toBe('abc12345');
+    h.open('istoria://products/43');
+    await h.settle();
+    expect(clicks[1]).toMatchObject({ slug: 'unknown', error: expect.objectContaining({ type: 'linkResolution' }) });
+  });
+
+  it('a custom-domain link before the server named the account still counts', async () => {
+    h.initialLink = 'https://go.acme.app/spring';
+    await sdk.initialize({ ...config, linkDomains: ['go.acme.app'] });
+    await h.settle();
+    expect(h.paths).toEqual(expect.arrayContaining(['POST /api/v1/clicks', 'POST /api/v1/app-opens']));
+    expect(h.paths.some((p) => p.includes('/resolve/'))).toBe(false);
+  });
+
+  it('with the server settings, a custom-domain link resolves on the account', async () => {
+    h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
+    h.initialLink = 'https://go.acme.app/spring';
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.paths).toContain('GET /api/v1/resolve/acme/spring');
+  });
+
+  it('handleUrl routes an in-app link once, as an open and not a click', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    const click = await sdk.handleUrl('https://demo.dectog.com/spring?utm_source=chat');
+    const again = await sdk.handleUrl('https://demo.dectog.com/spring?utm_source=chat');
+    await h.settle();
+    expect(click).toMatchObject({ slug: 'spring', inApp: true });
+    expect(again?.slug).toBe('spring');
+    expect(clicks).toHaveLength(1);
+    expect(h.paths).toContain('POST /api/v1/app-opens');
+    expect(h.paths).not.toContain('POST /api/v1/clicks');
+    expect(await sdk.handleUrl('https://example.com/article')).toBeNull();
+    expect(await sdk.handleUrl('not a url')).toBeNull();
+  });
+});
+
+describe('events', () => {
+  it('ride the queue with the customer, the session and the open that preceded them', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', email: 'a@b.c' });
+    await sdk.identify({ customerId: 'u-1', email: 'a@b.c' }); // unchanged: skipped
+    await sdk.trackEvent('cart_viewed', { items: 2 });
+    await sdk.trackConversion({
+      revenue: 4.99,
+      currency: 'EUR',
+      transactionId: 'T1',
+      originalTransactionId: 'T0',
+      store: 'app_store',
+      purchaseType: 'subscription',
+      transactionType: 'refund',
+    });
+    await sdk.flush();
+    await h.settle();
+    const events = h.events();
+    expect(events.map((e) => e.type)).toEqual(['identify', 'custom', 'conversion']);
+    for (const e of events) {
+      expect(e).toMatchObject({ customer_id: 'u-1', open_slug: 'spring', session_id: events[0].session_id });
+      expect(String(e.client_timestamp)).toMatch(/Z$/);
+      expect(String(e.client_event_id)).toMatch(/^[0-9a-f-]{36}$/);
+    }
+    expect(events[2]).toMatchObject({
+      event_name: 'refund',
+      revenue: 4.99,
+      transaction_id: 'T1',
+      original_transaction_id: 'T0',
+      store: 'app_store',
+      purchase_type: 'subscription',
+      transaction_type: 'refund',
+    });
+    const batch = h.bodies('/api/v1/events')[0];
+    expect(batch).toMatchObject({ device_id: 'android-id-1' });
+    expect(batch.install_id).toBeTruthy();
+  });
+
+  it('screen views carry the previous screen and only primitive params', async () => {
+    await sdk.initialize(config);
+    await sdk.trackScreenView('home');
+    await sdk.trackScreenView('  ');
+    await sdk.trackScreenView('product', { id: 42, promo: true, label: 'x'.repeat(300), nested: { a: 1 }, nil: null, ratio: Number.NaN });
+    await sdk.flush();
+    await h.settle();
+    const events = h.events();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ type: 'screen_view', event_name: 'home' });
+    expect(events[0].metadata).toBeUndefined();
+    expect(events[1]).toMatchObject({
+      event_name: 'product',
+      metadata: { previous_screen: 'home', params: { id: 42, promo: true, label: 'x'.repeat(256) } },
+    });
+  });
+
+  it('a link with a malformed dtg_click opens the app without it, and later events still go', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring?dtg_click=bad';
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.trackEvent('checkout');
+    await sdk.flush();
+    await h.settle();
+    expect(h.bodies('/api/v1/app-opens').at(-1)).not.toHaveProperty('click_id');
+    const [event] = h.events();
+    expect(event).toMatchObject({ open_slug: 'spring' });
+    expect(event).not.toHaveProperty('open_click_id');
+  });
+
+  it('an open the server refused leaves the earlier open on later events', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    h.answer = async (sent) =>
+      sent.path === '/api/v1/app-opens' && JSON.parse(sent.body).slug === 'paused'
+        ? { status: 410, body: '{"error":{"code":"link_paused","message":"This link is paused","request_id":"r"}}' }
+        : undefined;
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.handleUrl('https://demo.dectog.com/paused');
+    await h.settle();
+    await sdk.trackEvent('checkout');
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().at(-1)).toMatchObject({ open_slug: 'spring' });
+  });
+
+  it('an install the server lost is registered again with recovered_from', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    const lost = sdk.currentAppInstall!.installId;
+    h.responses['/api/v1/events'] = {
+      body: JSON.stringify({ accepted: 1, duplicates: 0, rejected: [], code: 'install_not_found', action: 'reregister' }),
+    };
+    await sdk.trackEvent('after_restore');
+    await sdk.flush();
+    await h.settle(40);
+    const installs = h.bodies('/api/v1/app-installs');
+    expect(installs).toHaveLength(2);
+    expect(installs[1]).toMatchObject({ recovered_from: lost, install_state: 'reinstall' });
+    expect(installs[1].install_attempt_id).not.toBe(installs[0].install_attempt_id);
+  });
+
+  it('a malformed batch is dropped, a 503 kept', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    h.responses['/api/v1/events'] = { status: 503, body: '' };
+    await sdk.trackEvent('a');
+    await sdk.flush();
+    h.responses['/api/v1/events'] = { status: 422, body: '{"error":{"code":"invalid_request","message":"bad","request_id":"r"}}' };
+    await sdk.flush();
+    h.responses['/api/v1/events'] = { body: '{"accepted":1}' };
+    const before = h.bodies('/api/v1/events').length;
+    await sdk.flush();
+    expect(h.bodies('/api/v1/events')).toHaveLength(before); // nothing left to send
+  });
+});
+
+describe('consent mode', () => {
+  const waiting = { ...config, enabled: false };
+
+  it('sends nothing until setEnabled(true), then the install, the held events and the link report', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    const clicks: DectogLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(waiting);
+    await sdk.trackEvent('opened_cart');
+    await h.settle();
+    expect(h.paths).toEqual([]);
+    expect(clicks[0]).toMatchObject({ slug: 'spring', linkResolution: null });
+    expect(await sdk.isEnabled()).toBe(false);
+
+    await sdk.setEnabled(true);
+    await sdk.flush();
+    await h.settle(40);
+    expect(h.paths).toEqual(
+      expect.arrayContaining(['POST /api/v1/app-installs', 'POST /api/v1/clicks', 'POST /api/v1/app-opens', 'POST /api/v1/events']),
+    );
+    expect(h.events().map((e) => e.event_name)).toContain('opened_cart');
+  });
+
+  it('a revoke drops the held link report, keeps the held events', async () => {
+    h.initialLink = 'https://demo.dectog.com/spring';
+    await sdk.initialize(waiting);
+    await sdk.trackEvent('before_revoke');
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    await sdk.flush();
+    await h.settle(40);
+    expect(h.paths).not.toContain('POST /api/v1/clicks');
+    expect(h.paths).not.toContain('POST /api/v1/app-opens');
+    expect(h.paths).toContain('POST /api/v1/events');
+  });
+
+  it('the stored choice wins over the config on later launches', async () => {
+    await sdk.initialize(waiting);
+    await sdk.setEnabled(true);
+    await h.settle();
+    await sdk.dispose();
+    sdk = h.sdk();
+    await sdk.initialize(waiting);
+    expect(await sdk.isEnabled()).toBe(true);
+  });
+});
+
+describe('settings, diagnostics and identity', () => {
+  it('the first launch reads the app settings before registering', async () => {
+    h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
+    await sdk.initialize(config);
+    await h.settle();
+    const cfg = h.paths.indexOf('GET /api/v1/sdk-config');
+    expect(cfg).toBeGreaterThanOrEqual(0);
+    expect(cfg).toBeLessThan(h.paths.indexOf('POST /api/v1/app-installs'));
+    expect(h.requests[cfg].query.get('package')).toBe('app.dectog.harness');
+    const report = await sdk.diagnostics();
+    expect(report.serverConfig?.linkHosts).toEqual(['go.acme.app', 'acme.dectog.com']);
+  });
+
+  it('diagnostics warns about a key from the other environment', async () => {
+    h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
+    await sdk.initialize({ ...config, environment: 'test' });
+    const report = await sdk.diagnostics();
+    expect(report.warnings).toContain('This build expects a test key, but its key belongs to the live environment (acme).');
+    expect(report.ok).toBe(false);
+  });
+
+  it('Android: a link host App Links did not verify', async () => {
+    h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
+    h.native.getDomainVerification = async () => ({ 'acme.dectog.com': 'verified' });
+    await sdk.initialize(config);
+    const report = await sdk.diagnostics();
+    expect(report.warnings).toEqual([
+      'The dashboard has package com.example.testapp, this build is app.dectog.harness.',
+      'Android App Links: go.acme.app is not declared in the manifest intent filter.',
+    ]);
+  });
+
+  it('the advertising id goes on the install; a limited one only as the flag', async () => {
+    await sdk.initialize({ ...config, advertisingIdProvider: async () => ({ id: 'GAID-1' }) });
+    await h.settle();
+    expect(h.bodies('/api/v1/app-installs')[0]).toMatchObject({ ad_id: 'GAID-1', ad_tracking_limited: false });
+  });
+
+  it('an empty collect set sends no device tier and no ping', async () => {
+    await sdk.initialize({ ...config, collect: [] });
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body.device_id).toBeUndefined();
+    expect(body.device_model).toBeUndefined();
+    expect(body.os_version).toBe('16');
+    expect(h.paths).not.toContain('POST /api/v1/device-ping');
+  });
+
+  it('the display settings go only with the device tier; the UTC offset goes without it', async () => {
+    const spy = jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-180);
+    const reduceMotion = jest.fn(async () => true);
+    h.display.colorScheme = () => 'dark';
+    h.display.reduceMotion = reduceMotion;
+    await sdk.initialize({ ...config, collect: [] });
+    await h.settle();
+    spy.mockRestore();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body).toMatchObject({ timezone: '3:00:00.000000', utc_offset_min: 180 });
+    for (const key of ['text_size', 'dark_mode', 'high_contrast', 'reduce_motion']) expect(body).not.toHaveProperty(key);
+    expect(reduceMotion).not.toHaveBeenCalled();
+  });
+
+  it('Android: dark mode and Remove animations, but no text size or high contrast', async () => {
+    const fontScale = jest.fn(() => 1.353);
+    const darker = jest.fn(async () => true);
+    h.display.fontScale = fontScale;
+    h.display.colorScheme = () => 'dark';
+    h.display.darkerSystemColors = darker;
+    h.display.reduceMotion = async () => true;
+    await sdk.initialize(config);
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body).toMatchObject({ dark_mode: true, reduce_motion: true });
+    expect(body).not.toHaveProperty('text_size');
+    expect(body).not.toHaveProperty('high_contrast');
+    expect(fontScale).not.toHaveBeenCalled();
+    expect(darker).not.toHaveBeenCalled();
+  });
+
+  it('the defaults send the device ping', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/device-ping')[0]).toMatchObject({ device_id: 'android-id-1', os: 'android' });
+  });
+
+  it('the device ping goes once a day: not on a second start the same day, again the next day', async () => {
+    let t = Date.now();
+    h.clock = () => t;
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/device-ping')).toHaveLength(1);
+    await sdk.dispose();
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/device-ping')).toHaveLength(1);
+    await sdk.dispose();
+    t += 24 * 60 * 60 * 1000;
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/device-ping')).toHaveLength(2);
+  });
+
+  it('a ping the server did not take is sent again on the next start', async () => {
+    h.responses['/api/v1/device-ping'] = { status: 500, body: '{"error":{"code":"internal","message":"down","request_id":"r"}}' };
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    delete h.responses['/api/v1/device-ping'];
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/device-ping')).toHaveLength(2);
+  });
+
+  it('getAttributionData pulls the verdict by device id when the process has none', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    h.responses['/api/v1/attribution'] = { body: wire('attribution') };
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    const verdict = await sdk.getAttributionData();
+    expect(verdict?.matched).toBe(true);
+    expect(h.requests.find((r) => r.path === '/api/v1/attribution')?.query.get('device_id')).toBe('android-id-1');
+  });
+
+  it('createReferralLink accepts the existing link (200)', async () => {
+    h.responses['/api/v1/referral-links'] = { body: wire('link') };
+    await sdk.initialize(config);
+    const link = await sdk.createReferralLink({ customerId: 'alice' });
+    expect(h.bodies('/api/v1/referral-links')[0]).toEqual({ customer_id: 'alice' });
+    expect(link.slug).toBe('spring');
+  });
+
+  it('API errors carry the server envelope', async () => {
+    h.responses['/api/v1/links'] = { status: 409, body: wire('error'), headers: { 'x-request-id': 'hdr' } };
+    await sdk.initialize(config);
+    await expect(sdk.createLink({ slug: 'spring' })).rejects.toMatchObject({
+      type: 'api',
+      statusCode: 409,
+      code: JSON.parse(wire('error')).error.code,
+    });
+  });
+
+  it('refuses calls before initialize, and a second initialize', async () => {
+    await expect(sdk.flush()).rejects.toMatchObject({ type: 'configuration' });
+    await sdk.initialize(config);
+    await expect(sdk.initialize(config)).rejects.toMatchObject({ type: 'configuration' });
+  });
+});
+
+describe('iOS', () => {
+  beforeEach(() => {
+    h.os = 'ios';
+    h.native.getInstallDates = async () => ({
+      documentsCtime: 1_700_000_000_000,
+      libraryCtime: 1_700_000_000_000,
+      executableCtime: 1_700_000_000_500,
+    });
+  });
+
+  it('reads the pasteboard only when it holds a URL, sends only a link that names a click, and clears it after the credit', async () => {
+    let changeCount = 7;
+    let cleared = 0;
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.readPasteboardUrl = async () => 'https://demo.dectog.com/spring?dtg_click=abc12345';
+    h.native.pasteboardChangeCount = async () => changeCount;
+    h.native.clearPasteboard = async () => (cleared++, true);
+    h.responses['/api/v1/app-installs'] = {
+      body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), match_source: 'clipboard' }),
+    };
+    await sdk.initialize(config);
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body).toMatchObject({ clipboard_url: 'https://demo.dectog.com/spring?dtg_click=abc12345', os: 'ios', install_state: 'install' });
+    expect(body.referrer_status).toBe('not_android');
+    expect(cleared).toBe(1);
+    void changeCount;
+  });
+
+  it('the text size in points, light mode, and Increase Contrast for high contrast', async () => {
+    h.display.fontScale = () => 2.143;
+    h.display.darkerSystemColors = async () => true;
+    h.display.reduceMotion = async () => true;
+    await sdk.initialize(config);
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body).toMatchObject({ text_size: 33, dark_mode: false, high_contrast: true, reduce_motion: true });
+  });
+
+  it('a display setting that cannot be read is left out, and the install still goes', async () => {
+    h.display.fontScale = () => {
+      throw new Error('no window');
+    };
+    h.display.colorScheme = () => null;
+    h.display.darkerSystemColors = async () => {
+      throw new Error('no module');
+    };
+    h.display.reduceMotion = async () => true;
+    await sdk.initialize(config);
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body.reduce_motion).toBe(true);
+    for (const key of ['text_size', 'dark_mode', 'high_contrast']) expect(body).not.toHaveProperty(key);
+    expect(body.device_model).toBe('Pixel 9');
+  });
+
+  it('a recovery registration never reads the pasteboard; the first launch does', async () => {
+    let reads = 0;
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.dectog.com/spring?dtg_click=abc12345');
+    await sdk.initialize(config);
+    await h.settle();
+    expect(reads).toBe(1);
+    h.responses['/api/v1/events'] = {
+      body: JSON.stringify({ accepted: 1, duplicates: 0, rejected: [], code: 'install_not_found', action: 'reregister' }),
+    };
+    await sdk.trackEvent('after_restore');
+    await sdk.flush();
+    await h.settle(40);
+    const installs = h.bodies('/api/v1/app-installs');
+    expect(installs).toHaveLength(2);
+    expect(installs[1].recovered_from).toBeTruthy();
+    expect(installs[1]).not.toHaveProperty('clipboard_url');
+    expect(reads).toBe(1);
+  });
+
+  it('a bare share link on the pasteboard is never sent', async () => {
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.readPasteboardUrl = async () => 'https://demo.dectog.com/spring';
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/app-installs')[0].clipboard_url).toBeUndefined();
+  });
+
+  it('willShowPasteboardPrompt: iOS 16+, before the install is registered, with a URL on the pasteboard', async () => {
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.getDeviceInfo = async () => ({ osVersion: '17.5', locale: 'en_US' });
+    expect(await sdk.willShowPasteboardPrompt()).toBe(true);
+    expect(await sdk.willShowPasteboardPrompt({ collect: ['deviceTier'] })).toBe(false);
+    h.native.getDeviceInfo = async () => ({ osVersion: '15.8', locale: 'en_US' });
+    expect(await sdk.willShowPasteboardPrompt()).toBe(false);
+  });
+
+  it('the paste button sends a copied link as a paste_control claim', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    sdk.handlePastedUrl('https://demo.dectog.com/spring?dtg_click=abc12345');
+    sdk.handlePastedUrl('https://demo.dectog.com/spring'); // names no click: not sent
+    await h.settle();
+    const claims = h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
+    expect(claims).toEqual([{ claim_source: 'paste_control', clipboard_url: 'https://demo.dectog.com/spring?dtg_click=abc12345' }]);
+  });
+
+  describe('each pasteboard read keeps its own mark', () => {
+    const link = 'https://demo.dectog.com/spring?dtg_click=abc12345';
+    const other = 'https://demo.dectog.com/autumn?dtg_click=def67890';
+    const verdict = (claim: string) => ({ body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) });
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    let count: number;
+    let cleared: number;
+    beforeEach(() => {
+      count = 7;
+      cleared = 0;
+      h.native.pasteboardChangeCount = async () => count;
+      h.native.clearPasteboard = async () => (cleared++, count++, true);
+    });
+
+    it('a second paste answered first, not credited, leaves the first its clear', async () => {
+      let claims = 0;
+      h.answer = async (r) => {
+        if (!r.path.endsWith('/claim')) return undefined;
+        if (++claims === 1) {
+          await wait(100);
+          return verdict('upgraded');
+        }
+        return verdict('unchanged');
+      };
+      await sdk.initialize(config);
+      await h.settle();
+      sdk.handlePastedUrl(link);
+      await h.settle();
+      sdk.handlePastedUrl(link); // a second tap on the same link
+      await wait(300);
+      expect(claims).toBe(2);
+      expect(cleared).toBe(1);
+    });
+
+    it("a link copied after a read is not cleared by that read's credit", async () => {
+      h.answer = async (r) => {
+        if (!r.path.endsWith('/claim')) return undefined;
+        const first = JSON.parse(r.body).clipboard_url === link;
+        await wait(first ? 50 : 150);
+        return verdict(first ? 'upgraded' : 'rejected');
+      };
+      await sdk.initialize(config);
+      await h.settle();
+      sdk.handlePastedUrl(link); // read at 7
+      await h.settle();
+      count = 8; // the user copies another link
+      sdk.handlePastedUrl(other); // read at 8
+      await wait(300);
+      expect(cleared).toBe(0);
+    });
+
+    it('the first-launch read and a paste during the POST each clear against their own read', async () => {
+      // The launch read finds /spring at 7, and the verdict does not credit it.
+      h.native.pasteboardHasUrl = async () => true;
+      h.native.readPasteboardUrl = async () => link;
+      h.answer = async (r) => {
+        if (r.path === '/api/v1/app-installs') await wait(100); // still in flight below
+        return r.path.endsWith('/claim') ? verdict('upgraded') : undefined;
+      };
+      const init = sdk.initialize(config);
+      await wait(30);
+      count = 8; // the user copies /autumn and taps the paste button
+      sdk.handlePastedUrl(other);
+      await init;
+      await wait(300);
+      expect(h.bodies('/api/v1/app-installs')[0].clipboard_url).toBe(link);
+      expect(h.bodies('/api/v1/app-installs/00000002-0000-4000-8000-000000000000/claim')).toEqual([
+        { claim_source: 'paste_control', clipboard_url: other },
+      ]);
+      expect(cleared).toBe(1);
+    });
+  });
+});
+
+describe('without the native module (Expo Go, the web)', () => {
+  it('delivers links but registers no install', async () => {
+    // The real lookup: Jest has no native module, as Expo Go has none of this SDK's.
+    setNativeModuleForTest(null);
+    const { hasNativeModule } = require('../src/internal/native') as typeof import('../src/internal/native');
+    expect(hasNativeModule()).toBe(false);
+    const { DectogSdk: Sdk } = require('../src/Dectog') as typeof import('../src/Dectog');
+    const lone = new Sdk({ fetch: h.fetch, environment: h.environment });
+    const clicks: DectogLinkClick[] = [];
+    lone.onLinkClick((c) => clicks.push(c));
+    h.initialLink = 'https://demo.dectog.com/spring';
+    await lone.initialize(config);
+    await h.settle();
+    expect(h.paths).not.toContain('POST /api/v1/app-installs');
+    expect(clicks[0]?.slug).toBe('spring');
+    await lone.dispose();
+  });
+});

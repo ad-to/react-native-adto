@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- No runtime permissions and no advertising ID (no AD_ID permission,
+         no Play services ads dependency).
+
+         ACCESS_NETWORK_STATE (normal, no prompt): the connectivity type the
+         device tier reports. GET_COMMON_DATA: the custom permission Huawei
+         AppGallery requires for its install-referrer provider (normal
+         protection, a no-op without AppGallery). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.huawei.appmarket.service.commondata.permission.GET_COMMON_DATA" />
+
+    <!-- Package visibility (Android 11+), for the install-referrer reads:
+         Meta's apps (only read with a Facebook App ID), the Play Store (skip
+         the retries where there is none), and the Huawei and vivo providers. -->
+    <queries>
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.facebook.lite" />
+        <package android:name="com.instagram.android" />
+        <package android:name="com.android.vending" />
+        <provider android:authorities="com.huawei.appmarket.commondata" />
+        <provider android:authorities="com.vivo.appstore.provider.referrer" />
+    </queries>
+</manifest>
