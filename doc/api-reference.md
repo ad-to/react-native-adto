@@ -93,7 +93,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 | `getTempLink` | `getTempLink(slug: string): Promise<DectogTempLink>` | |
 | `deleteTempLink` | `deleteTempLink(slug: string, options?: { permanently?: boolean }): Promise<void>` | |
 | `resolveLink` | `resolveLink(username: string, slug: string): Promise<DectogLinkResolution>` | Public, unsigned. A paused or expired link rejects with `link_paused` / `link_expired`. |
-| `createReferralLink` | `createReferralLink(input: { customerId: string; campaign?: string }): Promise<DectogLink>` | The customer's referral link, created on first use. |
+| `createReferralLink` | `createReferralLink(input: { customerId: string; campaign?: string }): Promise<DectogLink>` | The customer's referral link, created on first use. On the invited user's device, `install.link?.referrerCustomerId` (in `onAppInstalled` and `getAttributionData()`) names the customer; a reinstall (`install.isReinstall`) never records a referral. |
 
 `DectogLinkFields`: `target`, `metadata`, `iosDeepLinkPath`, `androidDeepLinkPath`, `redirectUrl`, `fallbackUrl`, `ogTitle`, `ogDescription`, `ogImageUrl`, `label`, `campaign`, `adgroup`, `creative` (all optional).
 
@@ -158,7 +158,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `username`, `slug` | `string \| null` | The credited link. |
 | `installId` | `string \| null` | The install's id. |
 | `clickedAt` | `Date \| null` | When the credited link was tapped. |
-| `link` | `DectogAppInstallLink \| null` | `slug`, `target`, `url`, `createdAt`, `metadata` of a credited permanent link. |
+| `link` | `DectogAppInstallLink \| null` | `slug`, `target`, `url`, `createdAt`, `metadata` of a credited permanent link, and `referrerCustomerId`: the customer whose referral link brought the install, else null (set by the server from the link, never from the tapped URL). |
 | `customParameters` | `object \| null` | The permanent link's metadata. |
 | `clickParams` | `DectogClickParams \| null` | The credited click's `dec_*` values. |
 | `deepLink` | `string \| null` | The route to open. |
