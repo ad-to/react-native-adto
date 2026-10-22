@@ -9,7 +9,18 @@ export function parseAppOpen(j: Json): DectogAppOpen {
 }
 
 /** The credited permanent link, as the verdict describes it. */
-export type DectogAppInstallLink = { slug: string; target: string | null; url: string; createdAt: Date; metadata: Json | null };
+export type DectogAppInstallLink = {
+  slug: string;
+  target: string | null;
+  url: string;
+  createdAt: Date;
+  metadata: Json | null;
+  /** The customer whose referral link brought this install (the id passed to `createReferralLink`),
+   *  or null for any other link. The server reads it from the link, so nothing in the tapped URL can
+   *  change it. Use it for screens such as "Invited by …"; grant rewards from the
+   *  `referral.converted` webhook. */
+  referrerCustomerId: string | null;
+};
 
 export function parseAppInstallLink(j: Json): DectogAppInstallLink {
   return {
@@ -18,6 +29,7 @@ export function parseAppInstallLink(j: Json): DectogAppInstallLink {
     url: req(j, 'url'),
     createdAt: reqDate(j, 'created_at'),
     metadata: obj(j, 'metadata'),
+    referrerCustomerId: str(j, 'referrer_customer_id'),
   };
 }
 
@@ -187,6 +199,7 @@ export function installResponseToJson(r: DectogAppInstallResponse): Json {
       url: r.link.url,
       created_at: r.link.createdAt.toISOString(),
       ...(r.link.metadata ? { metadata: r.link.metadata } : {}),
+      referrer_customer_id: r.link.referrerCustomerId,
     };
   }
   put('custom_params', r.customParameters);

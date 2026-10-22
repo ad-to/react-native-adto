@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { DectogError } from '../src/errors';
-import { parseInstallResponse } from '../src/models/install';
+import { installResponseToJson, parseInstallResponse } from '../src/models/install';
 import { parseLink, parseLinkPage, parseLinkResolution, parseTempLink } from '../src/models/links';
 import { parseSdkConfig } from '../src/models/sdkConfig';
 
@@ -44,7 +44,15 @@ describe('wire fixtures', () => {
     expect(r.installId).toBeTruthy();
     expect(r.clickedAt).toBeInstanceOf(Date);
     expect(r.link?.slug).toBe('promo');
+    expect(r.link?.referrerCustomerId).toBeNull();
     expect(r.routing).toMatchObject({ slug: 'promo', confidence: 'guaranteed' });
+  });
+
+  it('an install through a referral link names the referrer', () => {
+    const json = fixture('install-verdict-matched');
+    const r = parseInstallResponse({ ...json, link: { ...json.link, referrer_customer_id: 'alice' } });
+    expect(r.link?.referrerCustomerId).toBe('alice');
+    expect((installResponseToJson(r).link as any).referrer_customer_id).toBe('alice');
   });
 
   it('an organic install verdict', () => {
