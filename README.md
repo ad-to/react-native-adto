@@ -12,7 +12,7 @@
 ![Expo SDK 57](https://img.shields.io/badge/Expo-SDK%2057-000020?style=flat-square&logo=expo&logoColor=white)
 ![React Native 0.86](https://img.shields.io/badge/React%20Native-0.86-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
-![Android 7+](https://img.shields.io/badge/Android-7%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
 [![Documentation](https://img.shields.io/badge/Docs-docs.dectog.com-141414?style=flat-square)](https://docs.dectog.com/react-native/)
 
 [Requirements](#requirements) • [Install](#install) • [Use it](#use-it) • [Events](#events) • [Consent](#consent) • [Links](#links) • [Privacy](#what-the-sdk-collects) • [Reference](#reference)
