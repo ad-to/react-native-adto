@@ -1,5 +1,5 @@
 <!-- The API reference of react-native-dectog. tool/gen_llms.mjs builds llms.txt from it, and the
-     docs site publishes it as sdk/react-native-api-reference. Change it with the public API. -->
+     docs site publishes it as react-native/api-reference. Change it with the public API. -->
 
 # react-native-dectog API reference
 
