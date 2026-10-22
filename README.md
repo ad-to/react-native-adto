@@ -2,18 +2,34 @@
   <a href="https://dectog.com"><img src=".github/dectog-readme.png" alt="DecTog: React Native SDK" width="800"></a>
 </p>
 
+<div align="center">
+
 # react-native-dectog
+
+*Deep links, deferred deep links and install attribution for React Native and Expo, on your own DecTog server or the hosted one*
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+![Expo SDK 57](https://img.shields.io/badge/Expo-SDK%2057-000020?style=flat-square&logo=expo&logoColor=white)
+![React Native 0.86](https://img.shields.io/badge/React%20Native-0.86-61DAFB?style=flat-square&logo=react&logoColor=white)
+![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
+![Android 7+](https://img.shields.io/badge/Android-7%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)
+[![Documentation](https://img.shields.io/badge/Docs-docs.dectog.com-141414?style=flat-square)](https://docs.dectog.com/react-native/)
+
+[Requirements](#requirements) • [Install](#install) • [Use it](#use-it) • [Events](#events) • [Consent](#consent) • [Links](#links) • [Privacy](#what-the-sdk-collects) • [Reference](#reference)
+
+</div>
 
 The React Native and Expo SDK for [DecTog](https://dectog.com): links that open your app when it
 is installed and the store when it is not, deferred deep links that survive the install, install
 attribution you can audit, and post-install events, against your own DecTog server or the hosted
 one.
 
-It speaks the same contract as the Flutter SDK, `flutter_dectog`, and is held to the same golden
-fixtures: the server's wire responses and the link-URL cases every DecTog SDK runs. The native
-reads (store install referrers, the pasteboard, the paste button, the Keychain device id) are the
-Flutter SDK's own Kotlin and Swift, shared as source.
+It speaks the same contract as the Flutter SDK, [`flutter_dectog`](https://github.com/DecTog/flutter_dectog),
+and is held to the same golden fixtures: the server's wire responses and the link-URL cases every
+DecTog SDK runs. The native reads (store install referrers, the pasteboard, the paste button, the
+Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source.
 
+> [!NOTE]
 > Pre-release. Not on npm yet; the API may change until the first release.
 
 ## Requirements
@@ -153,7 +169,7 @@ alert. Turn the read off with `collect: ['deviceTier', 'oemReferrers']`.
 
 `createLink`, `getLinks`, `updateLink`, `deleteLink`, `createTempLink`, `resolveLink` and
 `createReferralLink` manage links from the app (creating and changing them needs an SDK key with
-links:write). `handleUrl(url)` routes a DecTog link tapped inside the app.
+`links:write`). `handleUrl(url)` routes a DecTog link tapped inside the app.
 
 ### Checking the setup
 
@@ -177,17 +193,22 @@ bundled; the store disclosures for each switch are in
 [doc/api-reference.md](doc/api-reference.md#dectogconfig) and on
 [docs.dectog.com](https://docs.dectog.com/sdk/device-data-and-privacy/). On Android the library
 adds two normal permissions (no prompt): `ACCESS_NETWORK_STATE` and Huawei AppGallery's
-`GET_COMMON_DATA`. The iOS text size comes from React Native's font scale, which reads as the
-default (17 points) if React Native's accessibility module is not ready yet, so an install
-registered at that moment can report 17 for another setting.
+`GET_COMMON_DATA`.
+
+> [!TIP]
+> The iOS text size comes from React Native's font scale, which reads as the default (17 points)
+> if React Native's accessibility module is not ready yet, so an install registered at that
+> moment can report 17 for another setting.
 
 ## Reference
 
 - [doc/api-reference.md](doc/api-reference.md): every public type and member.
 - `llms.txt` in the package: the same for AI coding agents.
-- [docs.dectog.com](https://docs.dectog.com/sdk/react-native/): setup, attribution, events, privacy.
+- [docs.dectog.com](https://docs.dectog.com/react-native/): setup, attribution, events, privacy.
 - `example/`: an Expo app with every flow (`npm run android` / `npm run ios` there, after setting
   `EXPO_PUBLIC_DECTOG_API_KEY` and `DECTOG_USERNAME`).
+- Related: the [server](https://github.com/DecTog/dectog) and the
+  [Flutter SDK](https://github.com/DecTog/flutter_dectog), the reference implementation.
 
 ## Development
 
@@ -201,7 +222,3 @@ npm run sync:check       # the shared fixtures and native files match flutter_de
 `tool/sync_shared.sh` copies the server's wire fixtures, the shared URL cases and the shared native
 files from the sibling `dectog` and `flutter_dectog` checkouts; change native reads in
 `flutter_dectog` first, then sync. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-MIT
