@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="https://dectog.com"><img src=".github/dectog-readme.png" alt="DecTog: React Native SDK" width="800"></a>
+</p>
+
 # react-native-dectog
 
 The React Native and Expo SDK for [DecTog](https://dectog.com): links that open your app when it
