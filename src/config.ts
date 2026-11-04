@@ -71,8 +71,11 @@ export type DectogConfig = {
    *  own and no pasteboard read until `setEnabled(true)`; events wait on the
    *  device and the link that opened the app is reported on consent. */
   enabled?: boolean;
-  /** The environment this build's key should belong to; `diagnostics()`
-   *  warns about a key from the other one. */
+  /** A check, not a switch: `apiKey` alone decides which account (live or
+   *  test) gets the data, and this changes nothing at runtime. The
+   *  environment this build's key should belong to; when the app calls
+   *  `diagnostics()`, it warns about a key from the other one. Unset: no
+   *  check, except that a release build with a test key warns. */
   environment?: DectogEnvironment;
 };
 
