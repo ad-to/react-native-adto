@@ -1,7 +1,7 @@
 # Releasing react-native-adto
 
-Not published yet. flutter_adto went out on its own (1.0.0 on pub.dev,
-2026-11-04); this SDK's first npm release is still to come, and nobody
+Not published yet. The Flutter SDK went out on its own (flutter_dectog 1.0.0 on pub.dev,
+2026-11-04, renamed flutter_adto); this SDK's first npm release is still to come, and nobody
 publishes it without being asked.
 
 When it comes:
