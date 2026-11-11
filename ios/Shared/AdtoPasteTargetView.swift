@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
  * OS checks from metadata — no read, no prompt.
  *
  * On paste the URL (or text, ≤ 2048 characters) goes to `onPaste` on the
- * main thread; the SDK validates it as a DecTog link and files a late claim.
+ * main thread; the SDK validates it as an AdTo link and files a late claim.
  * Nothing is validated or stored here.
  *
  * Options (all optional): displayMode "iconAndLabel" (default) | "iconOnly" |
@@ -23,7 +23,7 @@ import UniformTypeIdentifiers
  * after the tap, with access already granted.
  */
 @available(iOS 16.0, *)
-final class DectogPasteTargetView: UIView {
+final class AdtoPasteTargetView: UIView {
   var onPaste: ((String) -> Void)?
   private var control: UIPasteControl?
 
@@ -98,7 +98,7 @@ final class DectogPasteTargetView: UIView {
 
   private func deliver(_ value: String) {
     // Same ceiling as the pasteboard read: nothing pathological goes on.
-    guard value.count <= DectogDevice.pasteboardMaxLength else { return }
+    guard value.count <= AdtoDevice.pasteboardMaxLength else { return }
     DispatchQueue.main.async { [weak self] in
       self?.onPaste?(value)
     }

@@ -1,7 +1,7 @@
-# Releasing react-native-dectog
+# Releasing react-native-adto
 
-Not published yet. flutter_dectog went out on its own (1.0.0 on pub.dev,
-2026-11-04); this SDK's first npm release is still to come, and nobody
+Not published yet. The Flutter SDK went out on its own (flutter_dectog 1.0.0 on pub.dev,
+2026-11-04, renamed flutter_adto); this SDK's first npm release is still to come, and nobody
 publishes it without being asked.
 
 When it comes:
@@ -19,6 +19,6 @@ When it comes:
    1.0.0 is published by hand, from a clean checkout of the tag
    (`npm ci && npm run build && npm publish --access public`, with 2FA); that tag's workflow run
    then stops at its publish step, as 1.0.0 is already on npm. Add the trusted publisher on
-   npmjs.com (the package's settings: GitHub Actions, `DecTog/react-native-dectog`,
+   npmjs.com (the package's settings: GitHub Actions, `ad-to/react-native-adto`,
    `publish.yml`, environment `npm`) and the `npm` environment in the repository; every later
    version goes through the workflow.

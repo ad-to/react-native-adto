@@ -4,7 +4,7 @@ import { uuidV4 } from './uuid';
 
 /**
  * Install sentinel v2 — the SDK's record of the first-launch registration,
- * the same file and fields as every DecTog SDK (`.dectog_install.json`):
+ * the same file and fields as every AdTo SDK (`.dectog_install.json`):
  *
  *  - `install_attempt_id`: the idempotency key sent with every attempt, so a
  *    launch that died after the server wrote the row gets the stored verdict

@@ -1,5 +1,5 @@
 /**
- * The SDK's native module (`Dectog`, an Expo module in ios/ and android/):
+ * The SDK's native module (`Adto`, an Expo module in ios/ and android/):
  * the device reads, the install-referrer readers, the pasteboard, the launch
  * intent and the SDK's backup-excluded files. The reads themselves live in
  * framework-free files shared as source with the Flutter SDK.
@@ -7,7 +7,7 @@
  * method, or a missing module (Expo Go, web, tests): enrichment must never
  * break install tracking.
  */
-export type NativeDectog = {
+export type NativeAdto = {
   getDeviceId(persist: boolean): Promise<string | null>;
   getCarrierInfo(): Promise<{ mcc?: string; mnc?: string } | null>;
   getWebViewUserAgent(): Promise<string | null>;
@@ -60,17 +60,17 @@ export type DeviceInfo = {
   locale?: string;
 };
 
-let override: Partial<NativeDectog> | null = null;
-let loaded: Partial<NativeDectog> | null | undefined;
+let override: Partial<NativeAdto> | null = null;
+let loaded: Partial<NativeAdto> | null | undefined;
 
-function module(): Partial<NativeDectog> | null {
+function module(): Partial<NativeAdto> | null {
   if (override) return override;
   if (loaded === undefined) {
     try {
       // `expo` re-exports expo-modules-core; it is the peer every Expo module names.
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const expo = require('expo') as { requireOptionalNativeModule?: (name: string) => unknown };
-      loaded = (expo.requireOptionalNativeModule?.('Dectog') as Partial<NativeDectog> | null) ?? null;
+      loaded = (expo.requireOptionalNativeModule?.('Adto') as Partial<NativeAdto> | null) ?? null;
     } catch {
       loaded = null;
     }
@@ -79,7 +79,7 @@ function module(): Partial<NativeDectog> | null {
 }
 
 /** Tests: replace the native module (null restores the real one). */
-export function setNativeModuleForTest(fake: Partial<NativeDectog> | null): void {
+export function setNativeModuleForTest(fake: Partial<NativeAdto> | null): void {
   override = fake;
   loaded = undefined;
 }
@@ -89,16 +89,16 @@ export function hasNativeModule(): boolean {
   return module() != null;
 }
 
-async function call<K extends keyof NativeDectog>(
+async function call<K extends keyof NativeAdto>(
   name: K,
-  fallback: Awaited<ReturnType<NativeDectog[K]>>,
-  ...args: Parameters<NativeDectog[K]>
-): Promise<Awaited<ReturnType<NativeDectog[K]>>> {
+  fallback: Awaited<ReturnType<NativeAdto[K]>>,
+  ...args: Parameters<NativeAdto[K]>
+): Promise<Awaited<ReturnType<NativeAdto[K]>>> {
   const fn = module()?.[name] as ((...a: unknown[]) => unknown) | undefined;
   if (typeof fn !== 'function') return fallback;
   try {
     const value = await fn(...args);
-    return (value ?? fallback) as Awaited<ReturnType<NativeDectog[K]>>;
+    return (value ?? fallback) as Awaited<ReturnType<NativeAdto[K]>>;
   } catch {
     return fallback;
   }

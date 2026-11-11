@@ -1,5 +1,5 @@
 /**
- * The platform setup a DecTog link needs, as pure functions over the native
+ * The platform setup an AdTo link needs, as pure functions over the native
  * config files, so each is tested alone and the plugin only wires them:
  *
  *  - iOS: `applinks:<host>` in the Associated Domains entitlement for every
@@ -14,10 +14,10 @@
  * come with the library's own manifest, merged by Gradle.
  */
 
-export type DectogPluginProps = {
-  /** Your DecTog username: links are `https://<username>.<rootDomain>/<slug>`. */
+export type AdtoPluginProps = {
+  /** Your AdTo username: links are `https://<username>.<rootDomain>/<slug>`. */
   username: string;
-  /** The link root domain; default `dectog.com`, the hosted service. */
+  /** The link root domain; default `adto.app`, the hosted service. */
   rootDomain?: string;
   /** Custom link domains the account serves links on, e.g. `go.yourbrand.com`. */
   linkDomains?: string[];
@@ -37,32 +37,30 @@ const SCHEME_RE = /^[a-z][a-z0-9+.-]*$/;
 /** Check the props and work out the hosts; throws with what to fix. */
 export function resolveProps(props: unknown): ResolvedProps {
   if (props == null || typeof props !== 'object') {
-    throw new Error(
-      'react-native-dectog: the plugin needs options, e.g. ["react-native-dectog", { "username": "acme", "scheme": "acme" }]',
-    );
+    throw new Error('react-native-adto: the plugin needs options, e.g. ["react-native-adto", { "username": "acme", "scheme": "acme" }]');
   }
   const p = props as Record<string, unknown>;
   const known = ['username', 'rootDomain', 'linkDomains', 'scheme', 'testEnvironment'];
   const unknown = Object.keys(p).filter((k) => !known.includes(k));
   if (unknown.length)
-    throw new Error(`react-native-dectog: unknown option ${unknown.map((k) => `"${k}"`).join(', ')}; the options are ${known.join(', ')}`);
+    throw new Error(`react-native-adto: unknown option ${unknown.map((k) => `"${k}"`).join(', ')}; the options are ${known.join(', ')}`);
   const username = typeof p.username === 'string' ? p.username.trim() : '';
   if (!USERNAME_RE.test(username)) {
     throw new Error(
-      `react-native-dectog: "username" must be your DecTog username (3 to 32 lowercase letters, digits and hyphens), got ${JSON.stringify(p.username)}`,
+      `react-native-adto: "username" must be your AdTo username (3 to 32 lowercase letters, digits and hyphens), got ${JSON.stringify(p.username)}`,
     );
   }
-  const root = host(p.rootDomain ?? 'dectog.com', 'rootDomain');
-  if (p.linkDomains != null && !Array.isArray(p.linkDomains)) throw new Error('react-native-dectog: "linkDomains" must be a list of hosts');
+  const root = host(p.rootDomain ?? 'adto.app', 'rootDomain');
+  if (p.linkDomains != null && !Array.isArray(p.linkDomains)) throw new Error('react-native-adto: "linkDomains" must be a list of hosts');
   const domains = ((p.linkDomains as unknown[] | undefined) ?? []).map((d) => host(d, 'linkDomains'));
   if (p.testEnvironment != null && typeof p.testEnvironment !== 'boolean')
-    throw new Error('react-native-dectog: "testEnvironment" must be true or false');
+    throw new Error('react-native-adto: "testEnvironment" must be true or false');
   let scheme: string | null = null;
   if (p.scheme != null) {
     scheme = typeof p.scheme === 'string' ? p.scheme.trim().toLowerCase().replace(/:\/*$/, '') : '';
     if (!SCHEME_RE.test(scheme) || scheme === 'http' || scheme === 'https') {
       throw new Error(
-        `react-native-dectog: "scheme" must be a URL scheme such as "myapp" (not http or https), got ${JSON.stringify(p.scheme)}`,
+        `react-native-adto: "scheme" must be a URL scheme such as "myapp" (not http or https), got ${JSON.stringify(p.scheme)}`,
       );
     }
   }
@@ -80,7 +78,7 @@ function host(value: unknown, option: string): string {
           .replace(/[/.]+$/, '')
       : '';
   if (!HOST_RE.test(h))
-    throw new Error(`react-native-dectog: "${option}" must be a host name such as go.yourbrand.com, got ${JSON.stringify(value)}`);
+    throw new Error(`react-native-adto: "${option}" must be a host name such as go.yourbrand.com, got ${JSON.stringify(value)}`);
   return h;
 }
 
@@ -122,7 +120,7 @@ function mainActivity(manifest: AndroidManifest): XmlNode {
     ),
   );
   const found = launcher ?? activities.find((a) => a.$?.['android:name'] === '.MainActivity');
-  if (!found) throw new Error('react-native-dectog: no main activity in AndroidManifest.xml');
+  if (!found) throw new Error('react-native-adto: no main activity in AndroidManifest.xml');
   return found;
 }
 

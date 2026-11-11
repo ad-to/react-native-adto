@@ -1,6 +1,6 @@
 import type { ParsedUri } from './uri';
 
-/** A DecTog link named by a URL. */
+/** An AdTo link named by a URL. */
 export type LinkRef = { username: string; slug: string };
 
 const LINK_TAG_RE = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9_-]{1,128})$/;
@@ -21,8 +21,8 @@ function hostOf(url: string): string {
 }
 
 /**
- * The link a URL names, or null when it is not a DecTog link. The same
- * rules in every DecTog SDK, held to `test/fixtures/url-cases.json`:
+ * The link a URL names, or null when it is not an AdTo link. The same
+ * rules in every AdTo SDK, held to `test/fixtures/url-cases.json`:
  *
  *  - `https://<username>.<linkRoot>/<slug>`: subdomain mode (the link root
  *    defaults to the API host);
@@ -36,7 +36,7 @@ function hostOf(url: string): string {
  *    account's custom link domains, with [username] the account's
  *    own ('' until the server named it).
  */
-export function parseDectogUrl(
+export function parseAdtoUrl(
   uri: ParsedUri,
   baseUrl: string,
   options: { linkRootDomain?: string | null; linkDomains?: readonly string[]; username?: string | null } = {},

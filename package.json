@@ -1,15 +1,15 @@
 {
-  "name": "react-native-dectog",
+  "name": "react-native-adto",
   "version": "1.0.0",
-  "description": "DecTog for React Native and Expo: deep links, deferred deep links and install attribution on your own infrastructure.",
+  "description": "AdTo for React Native and Expo: deep links, deferred deep links and install attribution.",
   "main": "build/index.js",
   "types": "build/index.d.ts",
   "license": "MIT",
-  "author": "DecTog <hello@dectog.com>",
-  "homepage": "https://docs.dectog.com",
-  "repository": "https://github.com/DecTog/react-native-dectog",
+  "author": "AdTo <hello@adto.app>",
+  "homepage": "https://docs.adto.app",
+  "repository": "https://github.com/ad-to/react-native-adto",
   "bugs": {
-    "url": "https://github.com/DecTog/react-native-dectog/issues"
+    "url": "https://github.com/ad-to/react-native-adto/issues"
   },
   "keywords": [
     "react-native",
@@ -17,7 +17,7 @@
     "deep-linking",
     "deferred-deep-link",
     "attribution",
-    "dectog"
+    "adto"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && tsc -p plugin/tsconfig.json",

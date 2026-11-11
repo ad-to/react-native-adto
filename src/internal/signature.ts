@@ -2,7 +2,7 @@ import { hex, hmacSha256, sha256, utf8 } from './sha256';
 
 /**
  * The SDK request signature, mirroring the worker's `verifySdkSignature`
- * (apps/worker/src/auth.ts) and every other DecTog SDK. Required on every
+ * (apps/worker/src/auth.ts) and every other AdTo SDK. Required on every
  * authenticated /api/v1 call:
  *
  *   x-dectog-timestamp: <unix seconds>

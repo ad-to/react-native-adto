@@ -1,8 +1,8 @@
 import cases from './fixtures/url-cases.json';
-import { parseDectogUrl } from '../src/internal/urlParser';
+import { parseAdtoUrl } from '../src/internal/urlParser';
 import { parseUri } from '../src/internal/uri';
 
-/** The golden link-URL cases every DecTog SDK runs (synced from flutter_dectog). */
+/** The golden link-URL cases every AdTo SDK runs (synced from flutter_adto). */
 type Case = {
   name: string;
   url: string;
@@ -18,9 +18,9 @@ describe('url-cases.json', () => {
     it(c.name, () => {
       const uri = parseUri(c.url);
       expect(uri).not.toBeNull();
-      expect(
-        parseDectogUrl(uri!, c.baseUrl, { linkRootDomain: c.linkRootDomain, linkDomains: c.linkDomains, username: c.username }),
-      ).toEqual(c.expect);
+      expect(parseAdtoUrl(uri!, c.baseUrl, { linkRootDomain: c.linkRootDomain, linkDomains: c.linkDomains, username: c.username })).toEqual(
+        c.expect,
+      );
     });
   }
 

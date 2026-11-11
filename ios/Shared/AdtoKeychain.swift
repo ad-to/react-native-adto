@@ -13,7 +13,7 @@ import Security
  * then neither seed nor overwrite anything (a seed written over a locked
  * store would shadow the real value once it unlocks).
  */
-enum DectogKeychain {
+enum AdtoKeychain {
   static let service = "app.dectog.sdk"
 
   enum ReadResult {

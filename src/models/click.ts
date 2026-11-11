@@ -1,16 +1,16 @@
-import type { DectogError } from '../errors';
+import type { AdtoError } from '../errors';
 import type { ParsedUri } from '../internal/uri';
 import { parseUri } from '../internal/uri';
 import { type Json, nonEmpty } from './json';
-import type { DectogLinkResolution } from './links';
+import type { AdtoLinkResolution } from './links';
 
 /**
- * The `dec_*` values of a click: per-share overrides on a DecTog link
+ * The `dec_*` values of a click: per-share overrides on an AdTo link
  * (`?dec_campaign=spring&dec_deeplink=products/42`). After a deferred install
  * the server returns them on the verdict; on a warm open they are read from
  * the opened URL.
  */
-export type DectogClickParams = {
+export type AdtoClickParams = {
   /** `dec_deeplink`: the in-app route (`products/42`). On a warm open, the
    *  raw value as it appeared in the URL. */
   deepLink: string | null;
@@ -22,7 +22,7 @@ export type DectogClickParams = {
 };
 
 /** The server's shape (`click_params` on the verdict). */
-export function parseClickParams(j: Json): DectogClickParams {
+export function parseClickParams(j: Json): AdtoClickParams {
   return {
     deepLink: typeof j.deep_link === 'string' ? j.deep_link : null,
     label: typeof j.label === 'string' ? j.label : null,
@@ -33,17 +33,17 @@ export function parseClickParams(j: Json): DectogClickParams {
   };
 }
 
-export function clickParamsToJson(p: DectogClickParams): Json {
+export function clickParamsToJson(p: AdtoClickParams): Json {
   return { deep_link: p.deepLink, label: p.label, campaign: p.campaign, adgroup: p.adgroup, creative: p.creative, tracker: p.tracker };
 }
 
 /** The `dec_*` values of an opened URL; null when it has none. */
-export function clickParamsFromUri(uri: ParsedUri): DectogClickParams | null {
+export function clickParamsFromUri(uri: ParsedUri): AdtoClickParams | null {
   const q = (key: string): string | null => {
     const v = uri.queryParameters[`dec_${key}`]?.trim();
     return v ? v : null;
   };
-  const p: DectogClickParams = {
+  const p: AdtoClickParams = {
     deepLink: q('deeplink'),
     label: q('label'),
     campaign: q('campaign'),
@@ -54,21 +54,21 @@ export function clickParamsFromUri(uri: ParsedUri): DectogClickParams | null {
   return Object.values(p).some((v) => v != null) ? p : null;
 }
 
-/** A DecTog link that opened the app (or that the app passed to `handleUrl`). */
-export type DectogLinkClick = {
+/** An AdTo link that opened the app (or that the app passed to `handleUrl`). */
+export type AdtoLinkClick = {
   /** The URL that opened the app ('unknown' when the platform reported an error). */
   originalUrl: string;
   slug: string;
   username: string;
   receivedAt: Date;
   /** Why the link could not be processed, if it could not. */
-  error: DectogError | null;
+  error: AdtoError | null;
   /** The link as the server describes it, when it resolved. */
-  linkResolution: DectogLinkResolution | null;
+  linkResolution: AdtoLinkResolution | null;
   /** Tapped inside the app and passed to `handleUrl`. */
   inApp: boolean;
   /** The `dec_*` values of `originalUrl`, or null. */
-  clickParams: DectogClickParams | null;
+  clickParams: AdtoClickParams | null;
   /** Every query parameter of `originalUrl` (the app reads its own keys here). */
   queryParameters: Readonly<Record<string, string>>;
 };
@@ -78,10 +78,10 @@ export function makeLinkClick(input: {
   slug: string;
   username: string;
   receivedAt?: Date;
-  error?: DectogError | null;
-  linkResolution?: DectogLinkResolution | null;
+  error?: AdtoError | null;
+  linkResolution?: AdtoLinkResolution | null;
   inApp?: boolean;
-}): DectogLinkClick {
+}): AdtoLinkClick {
   const uri = parseUri(input.originalUrl);
   return {
     originalUrl: input.originalUrl,
@@ -97,6 +97,6 @@ export function makeLinkClick(input: {
 }
 
 /** Whether the click resolved with no error. */
-export const isResolved = (click: DectogLinkClick): boolean => click.linkResolution != null && click.error == null;
+export const isResolved = (click: AdtoLinkClick): boolean => click.linkResolution != null && click.error == null;
 
 export { nonEmpty };

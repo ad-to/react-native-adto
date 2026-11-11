@@ -1,4 +1,4 @@
-package app.dectog.core
+package app.adto.core
 
 import android.content.Context
 import android.content.pm.PackageManager
@@ -460,7 +460,7 @@ internal class ReflectiveReferrerReader(context: Context, private val spec: Refl
                 }
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.getOrNull(0)
-                "toString" -> "DectogReferrerListener(${spec.store})"
+                "toString" -> "AdtoReferrerListener(${spec.store})"
                 else -> null
             }
         }

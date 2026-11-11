@@ -1,14 +1,14 @@
 import { bool, int, type Json, str, strings } from './json';
 
 /** Which of an account's two environments a key belongs to. */
-export type DectogEnvironment = 'live' | 'test';
+export type AdtoEnvironment = 'live' | 'test';
 
 /**
  * The app's SDK settings as the server holds them
  * (`GET /api/v1/sdk-config`), cached for `cacheSeconds`; an explicit
- * `DectogConfig` value wins over each.
+ * `AdtoConfig` value wins over each.
  */
-export type DectogSdkConfig = {
+export type AdtoSdkConfig = {
   appId: string;
   /** The Facebook App ID for Meta's on-device install referrer (Android). */
   fbAppId: string | null;
@@ -26,11 +26,11 @@ export type DectogSdkConfig = {
   /** The account the key belongs to. */
   username: string | null;
   /** The environment of the key's account. */
-  environment: DectogEnvironment;
+  environment: AdtoEnvironment;
   cacheSeconds: number;
 };
 
-export function parseSdkConfig(j: Json): DectogSdkConfig {
+export function parseSdkConfig(j: Json): AdtoSdkConfig {
   return {
     appId: str(j, 'app_id') ?? '',
     fbAppId: str(j, 'fb_app_id'),
@@ -48,7 +48,7 @@ export function parseSdkConfig(j: Json): DectogSdkConfig {
   };
 }
 
-export function sdkConfigToJson(c: DectogSdkConfig): Json {
+export function sdkConfigToJson(c: AdtoSdkConfig): Json {
   return {
     app_id: c.appId,
     fb_app_id: c.fbAppId,
@@ -68,8 +68,8 @@ export function sdkConfigToJson(c: DectogSdkConfig): Json {
 
 /** What `diagnostics()` found; `warnings` is empty when the app's
  *  setup matches the dashboard's record of it. */
-export type DectogDiagnostics = {
-  serverConfig: DectogSdkConfig | null;
+export type AdtoDiagnostics = {
+  serverConfig: AdtoSdkConfig | null;
   warnings: string[];
   ok: boolean;
 };

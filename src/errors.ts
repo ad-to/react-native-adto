@@ -1,5 +1,5 @@
-/** What kind of failure a DectogError is. */
-export type DectogErrorType = 'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown';
+/** What kind of failure a AdtoError is. */
+export type AdtoErrorType = 'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown';
 
 /**
  * Every error the SDK throws or reports. API errors carry the server's
@@ -7,8 +7,8 @@ export type DectogErrorType = 'api' | 'network' | 'configuration' | 'linkResolut
  * stable (`invalid_request`, `conflict`, `rate_limited`, …), `requestId`
  * finds the request in the server's logs.
  */
-export class DectogError extends Error {
-  readonly type: DectogErrorType;
+export class AdtoError extends Error {
+  readonly type: AdtoErrorType;
   /** The HTTP status of an API error. */
   readonly statusCode: number | null;
   /** The server's machine-readable reason of an API error. */
@@ -21,11 +21,11 @@ export class DectogError extends Error {
 
   constructor(
     message: string,
-    type: DectogErrorType,
+    type: AdtoErrorType,
     options: { statusCode?: number | null; code?: string | null; requestId?: string | null; details?: Record<string, unknown> | null } = {},
   ) {
     super(message);
-    this.name = 'DectogError';
+    this.name = 'AdtoError';
     this.type = type;
     this.statusCode = options.statusCode ?? null;
     this.code = options.code ?? null;
@@ -44,7 +44,7 @@ export class DectogError extends Error {
     fallbackMessage: string;
     headerRequestId?: string | null;
     extraDetails?: Record<string, unknown>;
-  }): DectogError {
+  }): AdtoError {
     let error: Record<string, unknown> | null = null;
     try {
       const decoded = JSON.parse(input.body);
@@ -55,7 +55,7 @@ export class DectogError extends Error {
       // not JSON
     }
     const message = typeof error?.message === 'string' ? error.message : input.fallbackMessage;
-    return new DectogError(message, 'api', {
+    return new AdtoError(message, 'api', {
       statusCode: input.statusCode,
       code: typeof error?.code === 'string' ? error.code : null,
       requestId: typeof error?.request_id === 'string' ? error.request_id : (input.headerRequestId ?? null),
@@ -63,20 +63,20 @@ export class DectogError extends Error {
     });
   }
 
-  static network(message: string): DectogError {
-    return new DectogError(message, 'network');
+  static network(message: string): AdtoError {
+    return new AdtoError(message, 'network');
   }
 
-  static configuration(message: string): DectogError {
-    return new DectogError(message, 'configuration');
+  static configuration(message: string): AdtoError {
+    return new AdtoError(message, 'configuration');
   }
 
-  static link(message: string): DectogError {
-    return new DectogError(message, 'linkResolution');
+  static link(message: string): AdtoError {
+    return new AdtoError(message, 'linkResolution');
   }
 
   override toString(): string {
-    let s = `DectogError: ${this.message}`;
+    let s = `AdtoError: ${this.message}`;
     if (this.statusCode != null) s += ` (Status: ${this.statusCode}${this.code ? `, ${this.code}` : ''})`;
     if (this.requestId) s += ` [request ${this.requestId}]`;
     return s;

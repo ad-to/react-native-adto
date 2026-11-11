@@ -3,7 +3,7 @@ require 'json'
 package = JSON.parse(File.read(File.join(__dir__, '..', 'package.json')))
 
 Pod::Spec.new do |s|
-  s.name           = 'Dectog'
+  s.name           = 'Adto'
   s.version        = package['version']
   s.summary        = package['description']
   s.description    = package['description']
@@ -21,10 +21,10 @@ Pod::Spec.new do |s|
     'DEFINES_MODULE' => 'YES',
   }
 
-  # DectogModule.swift, and Shared/: the reads every DecTog SDK shares as source.
+  # AdtoModule.swift, and Shared/: the reads every AdTo SDK shares as source.
   s.source_files = '*.swift', 'Shared/*.swift'
   # Apple Search Ads attribution token; guarded by canImport and #available.
   s.weak_frameworks = 'AdServices'
   # The privacy manifest, as a resource bundle so it lands in the host app.
-  s.resource_bundles = { 'DectogPrivacy' => ['PrivacyInfo.xcprivacy'] }
+  s.resource_bundles = { 'AdtoPrivacy' => ['PrivacyInfo.xcprivacy'] }
 end

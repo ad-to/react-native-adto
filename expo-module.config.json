@@ -1,9 +1,9 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["DectogModule"]
+    "modules": ["AdtoModule"]
   },
   "android": {
-    "modules": ["app.dectog.reactnative.DectogModule"]
+    "modules": ["app.adto.reactnative.AdtoModule"]
   }
 }

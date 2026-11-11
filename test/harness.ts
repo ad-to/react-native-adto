@@ -1,14 +1,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { DectogSdk } from '../src/Dectog';
+import { AdtoSdk } from '../src/Adto';
 import type { HostEnvironment } from '../src/internal/environment';
-import { type NativeDectog, setNativeModuleForTest } from '../src/internal/native';
+import { type NativeAdto, setNativeModuleForTest } from '../src/internal/native';
 import { memoryFiles } from '../src/internal/storage';
 
 /**
  * The SDK driven end to end with the native module, the network and React
  * Native faked, so behaviour that spans the pieces can be tested: what the
- * SDK sends, and what it must not send. Mirrors flutter_dectog's
+ * SDK sends, and what it must not send. Mirrors flutter_adto's
  * test/sdk_harness_test.dart.
  */
 export type Sent = { method: string; path: string; query: URLSearchParams; headers: Record<string, string>; body: string };
@@ -29,7 +29,7 @@ export class Harness {
   deviceId: string | null = 'android-id-1';
   /** The SDK's clock; a test replaces it to move time. */
   clock: () => number = () => Date.now();
-  native: Partial<NativeDectog> = {};
+  native: Partial<NativeAdto> = {};
   /** The display settings React Native reports; replace a read to vary it. */
   display = {
     fontScale: (): number | null => 1,
@@ -42,7 +42,7 @@ export class Harness {
   constructor() {
     this.native = {
       getDeviceId: async () => this.deviceId,
-      getAppInfo: async () => ({ packageName: 'app.dectog.harness', appName: 'Harness', version: '1.0.0', buildNumber: '1' }),
+      getAppInfo: async () => ({ packageName: 'app.adto.harness', appName: 'Harness', version: '1.0.0', buildNumber: '1' }),
       getDeviceInfo: async () => ({
         model: 'Pixel 9',
         manufacturer: 'Google',
@@ -136,8 +136,8 @@ export class Harness {
     } as unknown as Response;
   }) as unknown as typeof fetch;
 
-  sdk(): DectogSdk {
-    return new DectogSdk({ fetch: this.fetch, files: this.files, environment: this.environment, now: () => this.clock() });
+  sdk(): AdtoSdk {
+    return new AdtoSdk({ fetch: this.fetch, files: this.files, environment: this.environment, now: () => this.clock() });
   }
 
   /** Let fire-and-forget work (click logs, opens, pings) reach the network. */
@@ -148,6 +148,6 @@ export class Harness {
 
 export const config = {
   apiKey: 'dtg_pub_0123456789abcdef0123456789abcdef',
-  baseUrl: 'https://app.dectog.com',
-  linkRootDomain: 'dectog.com',
+  baseUrl: 'https://app.adto.app',
+  linkRootDomain: 'adto.app',
 };

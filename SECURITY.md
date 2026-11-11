@@ -1,6 +1,6 @@
 # Security policy
 
-DecTog handles install attribution, API keys and webhook secrets for the apps that use it, so
+AdTo handles install attribution, API keys and webhook secrets for the apps that use it, so
 security reports get priority over everything else.
 
 ## Reporting a vulnerability
@@ -9,7 +9,7 @@ Please report privately. Do not open a public issue.
 
 - **Preferred:** GitHub's private vulnerability reporting: the **Security** tab of this repository,
   then **Report a vulnerability**.
-- **Or email** hello@dectog.com with `SECURITY` in the subject.
+- **Or email** hello@adto.app with `SECURITY` in the subject.
 
 Include what you found, how to reproduce it, the affected version or commit, and the impact you
 expect. A proof of concept helps; please do not access or modify data that is not yours, and do not
@@ -26,13 +26,13 @@ run denial-of-service tests against the hosted service.
 ## Scope
 
 In scope: this repository (the TypeScript package, its Kotlin and Swift module, the config plugin),
-the server it talks to ([DecTog/dectog](https://github.com/DecTog/dectog)), and the hosted service
-at `dectog.com`, `app.dectog.com` and `*.dectog.com`. The native reads are shared with
-[DecTog/flutter_dectog](https://github.com/DecTog/flutter_dectog); a report against them covers
+the server it talks to ([ad-to/adto](https://github.com/ad-to/adto)), and the hosted service
+at `adto.app`, `app.adto.app` and `*.adto.app`. The native reads are shared with
+[ad-to/flutter_adto](https://github.com/ad-to/flutter_adto); a report against them covers
 both SDKs.
 
 Of particular interest: leaking the API key or device data beyond what the documentation says is
-sent, request-signature weaknesses, the SDK acting on a URL that is not a DecTog link (for example
+sent, request-signature weaknesses, the SDK acting on a URL that is not an AdTo link (for example
 an OAuth callback), collection that continues after `setEnabled(false)`, and pasteboard reads the
 documentation does not describe.
 

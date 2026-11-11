@@ -1,8 +1,8 @@
 import * as React from 'react';
 import { Platform, processColor, type StyleProp, type ViewStyle } from 'react-native';
-import { Dectog } from './Dectog';
+import { Adto } from './Adto';
 
-export type DectogPasteButtonProps = {
+export type AdtoPasteButtonProps = {
   style?: StyleProp<ViewStyle>;
   /** Default 'iconAndLabel'. */
   displayMode?: 'iconAndLabel' | 'iconOnly' | 'labelOnly';
@@ -14,7 +14,7 @@ export type DectogPasteButtonProps = {
   onPaste?: (url: string) => void;
 };
 
-type NativeProps = Omit<DectogPasteButtonProps, 'backgroundColor' | 'foregroundColor' | 'onPaste'> & {
+type NativeProps = Omit<AdtoPasteButtonProps, 'backgroundColor' | 'foregroundColor' | 'onPaste'> & {
   backgroundColor?: number | null;
   foregroundColor?: number | null;
   onPaste?: (event: { nativeEvent: { url: string } }) => void;
@@ -27,7 +27,7 @@ function nativeView(): React.ComponentType<NativeProps> | null {
     try {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const expo = require('expo') as { requireNativeView?: (module: string, view?: string) => React.ComponentType<NativeProps> };
-      NativeView = expo.requireNativeView?.('Dectog') ?? null;
+      NativeView = expo.requireNativeView?.('Adto') ?? null;
     } catch {
       NativeView = null;
     }
@@ -42,15 +42,15 @@ const color = (c: string | undefined) => {
 };
 
 /**
- * Apple's `UIPasteControl` (iOS 16+) wired to DecTog: a tap reads the
+ * Apple's `UIPasteControl` (iOS 16+) wired to AdTo: a tap reads the
  * pasteboard without the system "Allow paste" alert (the tap is the
- * consent) and, when it holds a DecTog link that names a click, the SDK
+ * consent) and, when it holds an AdTo link that names a click, the SDK
  * sends it as a late claim (`paste_control`); an upgraded verdict arrives on
  * `onAppInstalled`. Use it on an onboarding or "I have an invite link"
  * screen. It fills the frame you give it; renders nothing on Android, the
  * web and iOS 15.
  */
-export function DectogPasteButton(props: DectogPasteButtonProps): React.ReactElement | null {
+export function AdtoPasteButton(props: AdtoPasteButtonProps): React.ReactElement | null {
   const View = Platform.OS === 'ios' ? nativeView() : null;
   if (!View) return null;
   const { backgroundColor, foregroundColor, onPaste, ...rest } = props;
@@ -63,7 +63,7 @@ export function DectogPasteButton(props: DectogPasteButtonProps): React.ReactEle
       onPaste={(event) => {
         const url = event.nativeEvent?.url;
         if (typeof url !== 'string' || !url) return;
-        Dectog.handlePastedUrl(url);
+        Adto.handlePastedUrl(url);
         onPaste?.(url);
       }}
     />

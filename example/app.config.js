@@ -1,21 +1,21 @@
 // The example's Expo config. Set your account in the environment (or in a
-// .env file, which Expo loads): DECTOG_USERNAME and DECTOG_SCHEME for the
-// native setup the plugin writes, EXPO_PUBLIC_DECTOG_* for the app itself.
-const username = process.env.DECTOG_USERNAME || 'demo';
-const scheme = process.env.DECTOG_SCHEME || 'dectogexample';
+// .env file, which Expo loads): ADTO_USERNAME and ADTO_SCHEME for the
+// native setup the plugin writes, EXPO_PUBLIC_ADTO_* for the app itself.
+const username = process.env.ADTO_USERNAME || 'demo';
+const scheme = process.env.ADTO_SCHEME || 'adtoexample';
 
 module.exports = {
   expo: {
-    name: 'DecTog Example',
-    slug: 'dectog-example',
+    name: 'AdTo Example',
+    slug: 'adto-example',
     version: '1.0.0',
     orientation: 'portrait',
     icon: './assets/icon.png',
     userInterfaceStyle: 'light',
     scheme,
-    ios: { supportsTablet: true, bundleIdentifier: 'app.dectog.example' },
+    ios: { supportsTablet: true, bundleIdentifier: 'app.adto.example' },
     android: {
-      package: 'app.dectog.example',
+      package: 'app.adto.example',
       adaptiveIcon: {
         backgroundColor: '#E6F4FE',
         foregroundImage: './assets/android-icon-foreground.png',
@@ -30,9 +30,9 @@ module.exports = {
         '../app.plugin.js',
         {
           username,
-          rootDomain: process.env.DECTOG_LINK_ROOT_DOMAIN || 'dectog.com',
+          rootDomain: process.env.ADTO_LINK_ROOT_DOMAIN || 'adto.app',
           scheme,
-          ...(process.env.DECTOG_LINK_DOMAIN ? { linkDomains: [process.env.DECTOG_LINK_DOMAIN] } : {}),
+          ...(process.env.ADTO_LINK_DOMAIN ? { linkDomains: [process.env.ADTO_LINK_DOMAIN] } : {}),
         },
       ],
     ],
