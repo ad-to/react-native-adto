@@ -1,7 +1,8 @@
 # Releasing react-native-dectog
 
-Not published yet: the first release goes out together with flutter_dectog's.
-Nobody publishes before it.
+Not published yet. flutter_dectog went out on its own (1.0.0 on pub.dev,
+2026-11-04); this SDK's first npm release is still to come, and nobody
+publishes it without being asked.
 
 When it comes:
 
