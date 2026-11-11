@@ -1,4 +1,4 @@
-package app.dectog.core
+package app.adto.core
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -89,7 +89,7 @@ internal object Pasteboard {
         null
     }
 
-    /** Clear the primary clip after a DecTog link was credited (Branch clears too). */
+    /** Clear the primary clip after an AdTo link was credited (Branch clears too). */
     fun clear(context: Context): Boolean = try {
         val cm = manager(context)
         if (cm == null) {

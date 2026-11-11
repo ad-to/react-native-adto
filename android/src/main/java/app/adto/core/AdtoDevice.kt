@@ -1,4 +1,4 @@
-package app.dectog.core
+package app.adto.core
 
 import android.app.Activity
 import android.content.Context
@@ -14,7 +14,7 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * The device reads behind every DecTog SDK's native layer, free of any
+ * The device reads behind every AdTo SDK's native layer, free of any
  * framework: the Flutter plugin and the React Native module both call these
  * and only translate the results. Shared as source: the
  * React Native repository copies this directory byte for byte.
@@ -42,7 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *    never re-logs the cold-start link.
  *  - domainVerification: App Links verification per declared host (12+).
  */
-object DectogDevice {
+object AdtoDevice {
     const val DEFAULT_REFERRER_TIMEOUT_MS = 5000L
     const val MIN_REFERRER_TIMEOUT_MS = 500L
     const val MAX_REFERRER_TIMEOUT_MS = 60_000L
@@ -232,6 +232,6 @@ object DectogDevice {
     class DaemonThreadFactory : ThreadFactory {
         private val counter = AtomicInteger(0)
         override fun newThread(r: Runnable): Thread =
-            Thread(r, "dectog-io-${counter.incrementAndGet()}").apply { isDaemon = true }
+            Thread(r, "adto-io-${counter.incrementAndGet()}").apply { isDaemon = true }
     }
 }

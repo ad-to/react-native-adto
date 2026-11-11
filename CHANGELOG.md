@@ -1,13 +1,14 @@
 # Changelog
 
-All notable changes to react-native-dectog are documented here. The format follows
+All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.0.0] - unreleased
 
-First release. react-native-dectog is the React Native and Expo SDK for DecTog, a self-hosted
-deep-link and install-attribution backend: the same contract as `flutter_dectog`, held to the
+First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
+deep-link and install-attribution service (developed as react-native-dectog, never published
+under that name): the same contract as `flutter_adto`, held to the
 same golden fixtures, with the Flutter SDK's native readers shared as source.
 
 - **Opens**: `onLinkClick` and `getInitialLink()` for universal links, App Links, custom schemes
@@ -28,11 +29,11 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   Expo Router (screen views stay out of event totals), a durable on-device queue with
   `client_event_id`s, `flush`, `logout`. One device ping a day marks the device active for the
   retention read-out.
-- **Consent**: `DectogConfig.enabled` and `setEnabled` (persisted): no request of the SDK's own
+- **Consent**: `AdtoConfig.enabled` and `setEnabled` (persisted): no request of the SDK's own
   until consent, events held on the device, the launch link reported on consent.
-- **Privacy**: `DectogConfig.collect` names what a build collects; no advertising id unless the app
+- **Privacy**: `AdtoConfig.collect` names what a build collects; no advertising id unless the app
   passes `advertisingIdProvider`; the iOS privacy manifest is bundled; every call is HMAC-signed.
 - **Setup**: an Expo config plugin for Associated Domains, App Links intent filters and the URL
   scheme (idempotent, options checked), `diagnostics()` against the dashboard's record of the app,
-  `DectogPasteButton` (iOS 16+ `UIPasteControl`).
+  `AdtoPasteButton` (iOS 16+ `UIPasteControl`).
 - **Documentation**: `doc/api-reference.md`, and `llms.txt` in the package for AI coding agents.

@@ -32,7 +32,7 @@ const manifest = () => ({
 
 describe('the plugin options', () => {
   it('give the tenant host, the test host and the custom domains, deduplicated', () => {
-    expect(resolveProps({ username: 'acme', scheme: 'acme' })).toEqual({ hosts: ['acme.dectog.com'], scheme: 'acme' });
+    expect(resolveProps({ username: 'acme', scheme: 'acme' })).toEqual({ hosts: ['acme.adto.app'], scheme: 'acme' });
     expect(
       resolveProps({
         username: 'acme',
@@ -66,15 +66,15 @@ describe('the plugin options', () => {
 describe('iOS', () => {
   it('adds applinks entries and keeps the existing ones, idempotently', () => {
     const once = withAssociatedDomains({ 'com.apple.developer.associated-domains': ['webcredentials:example.com'] }, [
-      'acme.dectog.com',
+      'acme.adto.app',
       'go.brand.app',
     ]);
     expect(once['com.apple.developer.associated-domains']).toEqual([
       'webcredentials:example.com',
-      'applinks:acme.dectog.com',
+      'applinks:acme.adto.app',
       'applinks:go.brand.app',
     ]);
-    expect(withAssociatedDomains(once, ['acme.dectog.com', 'go.brand.app'])).toEqual(once);
+    expect(withAssociatedDomains(once, ['acme.adto.app', 'go.brand.app'])).toEqual(once);
   });
 
   it('adds the URL scheme once', () => {
@@ -88,7 +88,7 @@ describe('iOS', () => {
 
 describe('Android', () => {
   it('adds one autoVerify https filter for the hosts and one for the scheme, idempotently', () => {
-    const once = withAppLinkFilters(manifest(), ['acme.dectog.com', 'go.brand.app'], 'acme');
+    const once = withAppLinkFilters(manifest(), ['acme.adto.app', 'go.brand.app'], 'acme');
     const filters = once.manifest.application![0].activity as Record<string, unknown>[];
     const added = (filters[0]['intent-filter'] as Record<string, unknown>[]).slice(2);
     expect(added).toEqual([
@@ -99,11 +99,7 @@ describe('Android', () => {
           { $: { 'android:name': 'android.intent.category.DEFAULT' } },
           { $: { 'android:name': 'android.intent.category.BROWSABLE' } },
         ],
-        data: [
-          { $: { 'android:scheme': 'https' } },
-          { $: { 'android:host': 'acme.dectog.com' } },
-          { $: { 'android:host': 'go.brand.app' } },
-        ],
+        data: [{ $: { 'android:scheme': 'https' } }, { $: { 'android:host': 'acme.adto.app' } }, { $: { 'android:host': 'go.brand.app' } }],
       },
       {
         $: {},
@@ -115,25 +111,25 @@ describe('Android', () => {
         data: [{ $: { 'android:scheme': 'acme' } }],
       },
     ]);
-    expect(withAppLinkFilters(once, ['acme.dectog.com', 'go.brand.app'], 'acme')).toEqual(once);
+    expect(withAppLinkFilters(once, ['acme.adto.app', 'go.brand.app'], 'acme')).toEqual(once);
   });
 
   it('declares only the hosts no filter has yet, and never touches the input', () => {
     const input = manifest();
     const before = JSON.stringify(input);
-    const first = withAppLinkFilters(input, ['acme.dectog.com'], null);
-    const second = withAppLinkFilters(first, ['acme.dectog.com', 'go.brand.app'], null);
+    const first = withAppLinkFilters(input, ['acme.adto.app'], null);
+    const second = withAppLinkFilters(first, ['acme.adto.app', 'go.brand.app'], null);
     const filters = (second.manifest.application![0].activity as Record<string, unknown>[])[0]['intent-filter'] as {
       data: { $: Record<string, string> }[];
     }[];
     expect(filters.slice(2).map((f) => f.data.map((d) => d.$['android:host'] ?? d.$['android:scheme']))).toEqual([
-      ['https', 'acme.dectog.com'],
+      ['https', 'acme.adto.app'],
       ['https', 'go.brand.app'],
     ]);
     expect(JSON.stringify(input)).toBe(before);
   });
 
   it('needs a main activity', () => {
-    expect(() => withAppLinkFilters({ manifest: { application: [{}] } }, ['acme.dectog.com'], null)).toThrow('no main activity');
+    expect(() => withAppLinkFilters({ manifest: { application: [{}] } }, ['acme.adto.app'], null)).toThrow('no main activity');
   });
 });

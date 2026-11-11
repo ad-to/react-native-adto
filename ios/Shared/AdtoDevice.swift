@@ -6,7 +6,7 @@ import AdServices
 #endif
 
 /**
- * The device reads behind every DecTog SDK's iOS layer, free of any
+ * The device reads behind every AdTo SDK's iOS layer, free of any
  * framework: the Flutter plugin and the React Native module both call these
  * and only translate the results. Shared as source: the
  * React Native repository copies these files byte for byte.
@@ -28,14 +28,14 @@ import AdServices
  *    NO paste alert. readPasteboardUrl() — the URL (string fallback) only
  *    when hasURLs; THIS read shows the iOS 16+ paste alert. ≤ 2048 chars.
  *    pasteboardChangeCount() — so the SDK clears only what it read.
- *    clearPasteboard() — after a DecTog link was credited.
+ *    clearPasteboard() — after an AdTo link was credited.
  *  - urlSchemes() — Info.plist CFBundleURLTypes, for diagnostics().
- *  - installDates() — see DectogInstallDates.swift.
+ *  - installDates() — see AdtoInstallDates.swift.
  *
  * Carrier identity, the WebView UA and Meta's referrer have no iOS source;
  * the SDKs report nil for them.
  */
-enum DectogDevice {
+enum AdtoDevice {
   private static let keychainAccount = "device_id"
   static let pasteboardMaxLength = 2048
 
@@ -54,14 +54,14 @@ enum DectogDevice {
   /// Keychain is writable). Never fails: any Keychain error degrades to
   /// the plain IDFV.
   private static func persistedDeviceId() -> String? {
-    switch DectogKeychain.read(keychainAccount) {
+    switch AdtoKeychain.read(keychainAccount) {
     case .value(let stored):
       return stored
     case .absent:
       guard let idfv = currentIdfv() else { return nil }
       // Only seed when the item is genuinely absent; a locked Keychain
       // (errSecInteractionNotAllowed) must not overwrite a stored id later.
-      DectogKeychain.add(keychainAccount, idfv)
+      AdtoKeychain.add(keychainAccount, idfv)
       return idfv
     case .locked, .error:
       return currentIdfv()
@@ -71,7 +71,7 @@ enum DectogDevice {
   // MARK: - Install dates
 
   static func installDates() -> [String: Any] {
-    return DectogInstallDates.collect()
+    return AdtoInstallDates.collect()
   }
 
   // MARK: - Backup exclusion

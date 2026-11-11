@@ -1,4 +1,4 @@
-import { type DectogSdkConfig, parseSdkConfig, sdkConfigToJson } from '../models/sdkConfig';
+import { type AdtoSdkConfig, parseSdkConfig, sdkConfigToJson } from '../models/sdkConfig';
 import type { StateFiles } from './storage';
 
 const FILE = '.dectog_sdk_config.json';
@@ -6,14 +6,14 @@ const FILE = '.dectog_sdk_config.json';
 /** The server's SDK settings, cached with the time they were fetched,
  *  so a launch without network still uses the last known values. */
 export class SdkConfigStore {
-  config: DectogSdkConfig | null = null;
+  config: AdtoSdkConfig | null = null;
   private fetchedAt: number | null = null;
   private loaded = false;
 
   constructor(private readonly files: StateFiles) {}
 
   /** The cached settings, read once per process. */
-  async load(): Promise<DectogSdkConfig | null> {
+  async load(): Promise<AdtoSdkConfig | null> {
     if (this.loaded) return this.config;
     this.loaded = true;
     try {
@@ -36,7 +36,7 @@ export class SdkConfigStore {
     return this.fetchedAt != null && this.config != null && now - this.fetchedAt < this.config.cacheSeconds * 1000;
   }
 
-  async save(config: DectogSdkConfig, now: number = Date.now()): Promise<void> {
+  async save(config: AdtoSdkConfig, now: number = Date.now()): Promise<void> {
     this.config = config;
     this.fetchedAt = now;
     this.loaded = true;

@@ -24,7 +24,7 @@ const MAX_EVENT_BYTES = 32 * 1024;
 export const EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * The durable post-install event queue, the same as every DecTog SDK's:
+ * The durable post-install event queue, the same as every AdTo SDK's:
  * JSON lines in the backup-excluded directory, flushed at 20 events or every
  * 30 s, at most 1000 queued (oldest dropped first), batches of 100, events
  * over 32 KB dropped. Delivery is at-least-once; each event is stamped with

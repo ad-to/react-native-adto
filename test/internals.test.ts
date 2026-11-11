@@ -13,8 +13,8 @@ const uri = (s: string) => parseUri(s)!;
 
 describe('parseUri', () => {
   it('lowercases scheme and host, splits off the port, decodes path and query', () => {
-    const u = uri('HTTPS://Demo.DecTog.com:8443/a%20b/c?x=1&y=a+b&y=2&e=%41&flag#frag');
-    expect(u).toMatchObject({ scheme: 'https', host: 'demo.dectog.com', port: 8443, fragment: 'frag' });
+    const u = uri('HTTPS://Demo.AdTo.App:8443/a%20b/c?x=1&y=a+b&y=2&e=%41&flag#frag');
+    expect(u).toMatchObject({ scheme: 'https', host: 'demo.adto.app', port: 8443, fragment: 'frag' });
     expect(u.pathSegments).toEqual(['a b', 'c']);
     expect(u.queryParameters).toEqual({ x: '1', y: '2', e: 'A', flag: '' });
     expect(u.queryParametersAll.y).toEqual(['a b', '2']);
@@ -36,11 +36,11 @@ describe('sensitive URLs (auth callbacks) are never links', () => {
     'fb1234567890://authorize#access_token=x',
     'com.googleusercontent.apps.123-abc:/oauth2redirect?code=1',
     'myapp://cb?id_token=abc',
-    'https://demo.dectog.com/x#access_token=abc',
+    'https://demo.adto.app/x#access_token=abc',
     'twitterkit-abc://callback',
   ])('%s', (s) => expect(isSensitiveUrl(uri(s))).toBe(true));
 
-  it('a DecTog link is not', () => expect(isSensitiveUrl(uri('https://demo.dectog.com/spring?utm_source=x'))).toBe(false));
+  it('an AdTo link is not', () => expect(isSensitiveUrl(uri('https://demo.adto.app/spring?utm_source=x'))).toBe(false));
 });
 
 describe('the link deduper', () => {
@@ -101,10 +101,10 @@ describe('install classification', () => {
 
 describe('the pasteboard gate', () => {
   it('sends only links that name a click or a link', () => {
-    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x?dtg_click=abc')).toBe(true);
+    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?dtg_click=abc')).toBe(true);
     expect(PasteboardGate.carriesClickTag('myapp://p?a=1&dtg_l=demo/x')).toBe(true);
-    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x')).toBe(false);
-    expect(PasteboardGate.carriesClickTag('https://demo.dectog.com/x?dtg_click=')).toBe(false);
+    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x')).toBe(false);
+    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?dtg_click=')).toBe(false);
   });
 
   it('clears only what it read, after the credit', async () => {
@@ -251,13 +251,13 @@ describe('the React Native display reads', () => {
 describe('click params of an opened URL', () => {
   it('reads the dec_* values and keeps every query parameter for the app', () => {
     const click = makeLinkClick({
-      originalUrl: 'https://demo.dectog.com/s?dec_deeplink=products%2F42&dec_campaign=+spring+&productId=7',
+      originalUrl: 'https://demo.adto.app/s?dec_deeplink=products%2F42&dec_campaign=+spring+&productId=7',
       slug: 's',
       username: 'demo',
     });
     expect(click.clickParams).toMatchObject({ deepLink: 'products/42', campaign: 'spring', label: null });
     expect(click.queryParameters.productId).toBe('7');
-    expect(clickParamsFromUri(uri('https://demo.dectog.com/s?utm_source=x'))).toBeNull();
+    expect(clickParamsFromUri(uri('https://demo.adto.app/s?utm_source=x'))).toBeNull();
   });
 });
 

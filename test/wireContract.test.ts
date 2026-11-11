@@ -1,12 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { DectogError } from '../src/errors';
+import { AdtoError } from '../src/errors';
 import { installResponseToJson, parseInstallResponse } from '../src/models/install';
 import { parseLink, parseLinkPage, parseLinkResolution, parseTempLink } from '../src/models/links';
 import { parseSdkConfig } from '../src/models/sdkConfig';
 
 /** The server's golden wire fixtures (tool/sync_shared.sh copies them from
- *  DecTog/dectog, where every live v1 response is held to their shape). */
+ *  ad-to/adto, where every live v1 response is held to their shape). */
 const dir = path.join(__dirname, 'fixtures/wire');
 const fixture = (name: string) => JSON.parse(fs.readFileSync(path.join(dir, `${name}.json`), 'utf8'));
 
@@ -108,7 +108,7 @@ describe('wire fixtures', () => {
   });
 
   it('the error envelope', () => {
-    const e = DectogError.fromResponse({ statusCode: 409, body: JSON.stringify(fixture('error')), fallbackMessage: 'fallback' });
+    const e = AdtoError.fromResponse({ statusCode: 409, body: JSON.stringify(fixture('error')), fallbackMessage: 'fallback' });
     const env = fixture('error').error;
     expect(e).toMatchObject({ type: 'api', statusCode: 409, code: env.code, requestId: env.request_id, message: env.message });
     expect(e.details).toMatchObject(env);

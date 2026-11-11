@@ -41,13 +41,13 @@ jobs:
     name: Shared fixtures and native files match the originals
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The originals live in DecTog/dectog and DecTog/flutter_dectog. While those
-    # repositories are private, reading them needs DECTOG_REPOS_TOKEN.
+    # The originals live in ad-to/adto and ad-to/flutter_adto. While those
+    # repositories are private, reading them needs ADTO_REPOS_TOKEN.
     env:
-      TOKEN: ${{ secrets.DECTOG_REPOS_TOKEN }}
+      TOKEN: ${{ secrets.ADTO_REPOS_TOKEN }}
     steps:
       # Without the checkout's own token in .git/config, which git ls-remote
-      # would send instead of DECTOG_REPOS_TOKEN.
+      # would send instead of ADTO_REPOS_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -59,8 +59,8 @@ jobs:
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          for repo in dectog flutter_dectog; do
-            url="https://x-access-token:${TOKEN}@github.com/DecTog/$repo.git"
+          for repo in adto flutter_adto; do
+            url="https://x-access-token:${TOKEN}@github.com/ad-to/$repo.git"
             # --exit-code answers 2 when the branch is missing; anything else
             # (no access, no network) fails the job.
             if git ls-remote --exit-code --heads "$url" "$BRANCH" >/dev/null; then
@@ -77,7 +77,7 @@ jobs:
         run: bash tool/sync_shared.sh --check
       - name: Skipped
         if: env.TOKEN == ''
-        run: echo "::warning::DECTOG_REPOS_TOKEN is not set; the shared files were not compared."
+        run: echo "::warning::ADTO_REPOS_TOKEN is not set; the shared files were not compared."
 
   android:
     name: Android build (module Kotlin via the example)
@@ -100,8 +100,8 @@ jobs:
       - run: npx expo prebuild --platform android --no-install
         working-directory: example
         env:
-          DECTOG_USERNAME: acme
-      - run: grep -q 'android:host="acme.dectog.com"' app/src/main/AndroidManifest.xml
+          ADTO_USERNAME: acme
+      - run: grep -q 'android:host="acme.adto.app"' app/src/main/AndroidManifest.xml
         working-directory: example/android
       - run: ./gradlew :app:assembleDebug --console=plain
         working-directory: example/android
@@ -122,11 +122,11 @@ jobs:
       - run: npx expo prebuild --platform ios
         working-directory: example
         env:
-          DECTOG_USERNAME: acme
-      - run: /usr/libexec/PlistBuddy -c "Print :com.apple.developer.associated-domains" ios/DecTogExample/DecTogExample.entitlements | grep -q applinks:acme.dectog.com
+          ADTO_USERNAME: acme
+      - run: /usr/libexec/PlistBuddy -c "Print :com.apple.developer.associated-domains" ios/AdToExample/AdToExample.entitlements | grep -q applinks:acme.adto.app
         working-directory: example
       - name: Build for the simulator
         working-directory: example/ios
         run: >
-          xcodebuild -workspace DecTogExample.xcworkspace -scheme DecTogExample -configuration Debug
+          xcodebuild -workspace AdToExample.xcworkspace -scheme AdToExample -configuration Debug
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

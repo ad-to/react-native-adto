@@ -1,6 +1,6 @@
 import type { StateFiles } from './storage';
 
-/** The DecTog link that last opened the app, stamped on later events. */
+/** The AdTo link that last opened the app, stamped on later events. */
 export type LastOpen = { slug: string; clickId: string | null; openedAt: Date };
 
 /** A click id as the server writes it (`CLICK_ID_RE` in the server's util.ts),
@@ -28,13 +28,13 @@ export class SdkStateStore {
   /** The UTC day ('YYYY-MM-DD') of the last device ping the server took;
    *  the server keeps one row per device per day. */
   pingDay: string | null = null;
-  /** `DectogConfig.enabled`, set by initialize. */
+  /** `AdtoConfig.enabled`, set by initialize. */
   defaultEnabled = true;
   private loading: Promise<void> | null = null;
 
   constructor(private readonly files: StateFiles) {}
 
-  /** The app's last `setEnabled` choice, else `DectogConfig.enabled`. */
+  /** The app's last `setEnabled` choice, else `AdtoConfig.enabled`. */
   get enabled(): boolean {
     return this.enabledChoice ?? this.defaultEnabled;
   }

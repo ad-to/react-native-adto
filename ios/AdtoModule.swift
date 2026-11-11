@@ -3,30 +3,30 @@ import Network
 import UIKit
 
 /**
- * The `Dectog` Expo module (iOS). Every device read lives in the
- * framework-free files under Shared/ (DectogDevice, DectogKeychain,
- * DectogInstallDates, DectogPasteTargetView), copied byte for byte from the
+ * The `Adto` Expo module (iOS). Every device read lives in the
+ * framework-free files under Shared/ (AdtoDevice, AdtoKeychain,
+ * AdtoInstallDates, AdtoPasteTargetView), copied byte for byte from the
  * Flutter SDK (tool/sync_shared.sh); this class maps the module's functions
  * onto them and adds what the Flutter SDK takes from its own plugins (app and
  * device info, connectivity) and the SDK's state files. Android-only reads
  * answer nil. UIKit reads run on the main queue.
  */
-public class DectogModule: Module {
+public class AdtoModule: Module {
   public func definition() -> ModuleDefinition {
-    Name("Dectog")
+    Name("Adto")
 
     AsyncFunction("getDeviceId") { (persist: Bool) -> String? in
-      DectogDevice.deviceId(persist: persist)
+      AdtoDevice.deviceId(persist: persist)
     }.runOnQueue(.main)
-    AsyncFunction("getInstallDates") { () -> [String: Any] in DectogDevice.installDates() }
+    AsyncFunction("getInstallDates") { () -> [String: Any] in AdtoDevice.installDates() }
     AsyncFunction("getAttributionToken") { (promise: Promise) in
-      DectogDevice.attributionToken { promise.resolve($0) }
+      AdtoDevice.attributionToken { promise.resolve($0) }
     }
-    AsyncFunction("pasteboardHasUrl") { () -> Bool in DectogDevice.pasteboardHasUrl() }.runOnQueue(.main)
-    AsyncFunction("readPasteboardUrl") { () -> String? in DectogDevice.readPasteboardUrl() }.runOnQueue(.main)
-    AsyncFunction("clearPasteboard") { () -> Bool in DectogDevice.clearPasteboard() }.runOnQueue(.main)
-    AsyncFunction("pasteboardChangeCount") { () -> Int in DectogDevice.pasteboardChangeCount() }.runOnQueue(.main)
-    AsyncFunction("getUrlSchemes") { () -> [String] in DectogDevice.urlSchemes() }
+    AsyncFunction("pasteboardHasUrl") { () -> Bool in AdtoDevice.pasteboardHasUrl() }.runOnQueue(.main)
+    AsyncFunction("readPasteboardUrl") { () -> String? in AdtoDevice.readPasteboardUrl() }.runOnQueue(.main)
+    AsyncFunction("clearPasteboard") { () -> Bool in AdtoDevice.clearPasteboard() }.runOnQueue(.main)
+    AsyncFunction("pasteboardChangeCount") { () -> Int in AdtoDevice.pasteboardChangeCount() }.runOnQueue(.main)
+    AsyncFunction("getUrlSchemes") { () -> [String] in AdtoDevice.urlSchemes() }
 
     // Android only.
     AsyncFunction("getCarrierInfo") { () -> [String: Any]? in nil }
@@ -61,17 +61,17 @@ public class DectogModule: Module {
 
     Function("randomUUID") { () -> String in UUID().uuidString.lowercased() }
 
-    View(DectogPasteControlView.self) {
+    View(AdtoPasteControlView.self) {
       Events("onPaste")
-      Prop("displayMode") { (view: DectogPasteControlView, value: String?) in view.options["displayMode"] = value }
-      Prop("cornerStyle") { (view: DectogPasteControlView, value: String?) in view.options["cornerStyle"] = value }
-      Prop("backgroundColor") { (view: DectogPasteControlView, value: Double?) in view.options["backgroundColor"] = value.map { Int(Int64($0)) } }
-      Prop("foregroundColor") { (view: DectogPasteControlView, value: Double?) in view.options["foregroundColor"] = value.map { Int(Int64($0)) } }
-      OnViewDidUpdateProps { (view: DectogPasteControlView) in view.rebuild() }
+      Prop("displayMode") { (view: AdtoPasteControlView, value: String?) in view.options["displayMode"] = value }
+      Prop("cornerStyle") { (view: AdtoPasteControlView, value: String?) in view.options["cornerStyle"] = value }
+      Prop("backgroundColor") { (view: AdtoPasteControlView, value: Double?) in view.options["backgroundColor"] = value.map { Int(Int64($0)) } }
+      Prop("foregroundColor") { (view: AdtoPasteControlView, value: Double?) in view.options["foregroundColor"] = value.map { Int(Int64($0)) } }
+      OnViewDidUpdateProps { (view: AdtoPasteControlView) in view.rebuild() }
     }
   }
 
-  // MARK: - State files: Application Support/dectog, excluded from backup
+  // MARK: - State files: Application Support/adto, excluded from backup
 
   private static let stateName = try! NSRegularExpression(pattern: "^\\.dectog_[a-z_]+\\.jsonl?$")
   private static var stateDirectory: URL?
@@ -83,7 +83,7 @@ public class DectogModule: Module {
       guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
       let dir = base.appendingPathComponent("dectog", isDirectory: true)
       // Creates the directory and marks it NSURLIsExcludedFromBackupKey.
-      _ = DectogDevice.excludeFromBackup(dir.path)
+      _ = AdtoDevice.excludeFromBackup(dir.path)
       stateDirectory = dir
     }
     return stateDirectory?.appendingPathComponent(name)
@@ -98,7 +98,7 @@ public class DectogModule: Module {
     if let name = (info["CFBundleDisplayName"] ?? info["CFBundleName"]) as? String { out["appName"] = name }
     if let version = info["CFBundleShortVersionString"] as? String { out["version"] = version }
     if let build = info["CFBundleVersion"] as? String { out["buildNumber"] = build }
-    let dates = DectogDevice.installDates()
+    let dates = AdtoDevice.installDates()
     if let installed = dates["documentsCtime"] { out["installTime"] = installed }
     if let updated = dates["executableCtime"] { out["updateTime"] = updated }
     return out
@@ -130,7 +130,7 @@ public class DectogModule: Module {
   /// 'wifi' | 'cellular' | 'ethernet' | 'none', from the first path update.
   private static func connectivityType(_ completion: @escaping (String?) -> Void) {
     let monitor = NWPathMonitor()
-    let queue = DispatchQueue(label: "app.dectog.connectivity")
+    let queue = DispatchQueue(label: "app.adto.connectivity")
     var done = false
     monitor.pathUpdateHandler = { path in
       guard !done else { return }
@@ -159,10 +159,10 @@ public class DectogModule: Module {
 }
 
 /**
- * The paste button's host view: DectogPasteTargetView (Shared/) on iOS 16+,
+ * The paste button's host view: AdtoPasteTargetView (Shared/) on iOS 16+,
  * nothing below. Props are collected and applied once per update.
  */
-final class DectogPasteControlView: ExpoView {
+final class AdtoPasteControlView: ExpoView {
   let onPaste = EventDispatcher()
   var options: [String: Any] = [:]
   private var target: UIView?
@@ -174,11 +174,11 @@ final class DectogPasteControlView: ExpoView {
 
   func rebuild() {
     guard #available(iOS 16.0, *) else { return }
-    if let existing = target as? DectogPasteTargetView {
+    if let existing = target as? AdtoPasteTargetView {
       existing.apply(options: options)
       return
     }
-    let view = DectogPasteTargetView(frame: bounds, options: options) { [weak self] url in
+    let view = AdtoPasteTargetView(frame: bounds, options: options) { [weak self] url in
       self?.onPaste(["url": url])
     }
     view.autoresizingMask = [.flexibleWidth, .flexibleHeight]

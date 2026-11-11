@@ -2,27 +2,27 @@
 # Copy what this SDK shares with the others byte for byte, or check it matches
 # (shared native code stays source, never an opaque binary).
 #
-#   - the server's golden wire fixtures (DecTog/dectog apps/worker/test/fixtures/wire)
-#   - the link-URL cases every SDK runs (flutter_dectog test/fixtures/url-cases.json)
-#   - the framework-free native reads (flutter_dectog android/.../app/dectog/core
+#   - the server's golden wire fixtures (ad-to/adto apps/worker/test/fixtures/wire)
+#   - the link-URL cases every SDK runs (flutter_adto test/fixtures/url-cases.json)
+#   - the framework-free native reads (flutter_adto android/.../app/adto/core
 #     and the four Swift files below), which the Expo module only maps, and the
 #     iOS privacy manifest, which declares what they read
 #
-#   tool/sync_shared.sh            copy from ../dectog and ../flutter_dectog
+#   tool/sync_shared.sh            copy from ../adto and ../flutter_adto
 #   tool/sync_shared.sh --check    exit 1 when anything differs
-#   DECTOG_REPO=… FLUTTER_DECTOG_REPO=… tool/sync_shared.sh
+#   ADTO_REPO=… FLUTTER_ADTO_REPO=… tool/sync_shared.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
-server="${DECTOG_REPO:-$here/../dectog}"
-flutter="${FLUTTER_DECTOG_REPO:-$here/../flutter_dectog}"
-[ -d "$server/apps/worker/test/fixtures/wire" ] || { echo "server repo not found at $server (set DECTOG_REPO)" >&2; exit 2; }
-[ -d "$flutter/android/src/main/kotlin/app/dectog/core" ] || { echo "flutter_dectog not found at $flutter (set FLUTTER_DECTOG_REPO)" >&2; exit 2; }
+server="${ADTO_REPO:-$here/../adto}"
+flutter="${FLUTTER_ADTO_REPO:-$here/../flutter_adto}"
+[ -d "$server/apps/worker/test/fixtures/wire" ] || { echo "server repo not found at $server (set ADTO_REPO)" >&2; exit 2; }
+[ -d "$flutter/android/src/main/kotlin/app/adto/core" ] || { echo "flutter_adto not found at $flutter (set FLUTTER_ADTO_REPO)" >&2; exit 2; }
 
-swift_files="DectogDevice.swift DectogKeychain.swift DectogInstallDates.swift DectogPasteTargetView.swift"
+swift_files="AdtoDevice.swift AdtoKeychain.swift AdtoInstallDates.swift AdtoPasteTargetView.swift"
 pairs=(
   "$server/apps/worker/test/fixtures/wire|test/fixtures/wire|*.json"
   "$flutter/test/fixtures|test/fixtures|url-cases.json"
-  "$flutter/android/src/main/kotlin/app/dectog/core|android/src/main/java/app/dectog/core|*.kt"
+  "$flutter/android/src/main/kotlin/app/adto/core|android/src/main/java/app/adto/core|*.kt"
 )
 
 status=0
@@ -42,7 +42,7 @@ for pair in "${pairs[@]}"; do
   fi
 done
 
-ios_from="$flutter/ios/flutter_dectog/Sources/flutter_dectog"
+ios_from="$flutter/ios/flutter_adto/Sources/flutter_adto"
 mkdir -p "$here/ios/Shared"
 for f in $swift_files PrivacyInfo.xcprivacy; do
   to="ios/Shared/$f"

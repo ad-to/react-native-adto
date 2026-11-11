@@ -2,27 +2,27 @@ import Foundation
 
 /// Where collect() keeps the two dates: the Keychain in the app, an
 /// in-memory fake in ios/native_tests.
-protocol DectogInstallStore {
-  func read(_ account: String) -> DectogKeychain.ReadResult
+protocol AdtoInstallStore {
+  func read(_ account: String) -> AdtoKeychain.ReadResult
   func add(_ account: String, _ value: String) -> Bool
   func upsert(_ account: String, _ value: String) -> Bool
 }
 
-struct DectogKeychainStore: DectogInstallStore {
-  func read(_ account: String) -> DectogKeychain.ReadResult { DectogKeychain.read(account) }
-  func add(_ account: String, _ value: String) -> Bool { DectogKeychain.add(account, value) }
-  func upsert(_ account: String, _ value: String) -> Bool { DectogKeychain.upsert(account, value) }
+struct AdtoKeychainStore: AdtoInstallStore {
+  func read(_ account: String) -> AdtoKeychain.ReadResult { AdtoKeychain.read(account) }
+  func add(_ account: String, _ value: String) -> Bool { AdtoKeychain.add(account, value) }
+  func upsert(_ account: String, _ value: String) -> Bool { AdtoKeychain.upsert(account, value) }
 }
 
 /// The three paths whose creation dates date the install.
-struct DectogInstallContainer {
+struct AdtoInstallContainer {
   var executable: URL?
   var library: URL?
   var documents: URL?
 
-  static var current: DectogInstallContainer {
+  static var current: AdtoInstallContainer {
     let fm = FileManager.default
-    return DectogInstallContainer(
+    return AdtoInstallContainer(
       executable: Bundle.main.executableURL,
       library: fm.urls(for: .libraryDirectory, in: .userDomainMask).first,
       documents: fm.urls(for: .documentDirectory, in: .userDomainMask).first)
@@ -51,7 +51,7 @@ struct DectogInstallContainer {
  * Keychain (before first unlock) yields the container dates only — nothing
  * is seeded, nothing is overwritten.
  */
-enum DectogInstallDates {
+enum AdtoInstallDates {
   static let firstInstallAccount = "first_install_time"
   static let latestInstallAccount = "latest_install_time"
 
@@ -60,8 +60,8 @@ enum DectogInstallDates {
   private static let reinstallGapMs: Int64 = 24 * 60 * 60 * 1000
 
   static func collect(
-    container paths: DectogInstallContainer = .current,
-    store: DectogInstallStore = DectogKeychainStore()
+    container paths: AdtoInstallContainer = .current,
+    store: AdtoInstallStore = AdtoKeychainStore()
   ) -> [String: Any] {
     var out: [String: Any] = [:]
 
@@ -111,7 +111,7 @@ enum DectogInstallDates {
     return out
   }
 
-  private static func ms(_ r: DectogKeychain.ReadResult) -> Int64? {
+  private static func ms(_ r: AdtoKeychain.ReadResult) -> Int64? {
     if case .value(let s) = r, let n = Int64(s), n > 0 { return n }
     return nil
   }

@@ -1,20 +1,20 @@
 import { type ConfigPlugin, createRunOncePlugin, withAndroidManifest, withEntitlementsPlist, withInfoPlist } from 'expo/config-plugins';
-import { type DectogPluginProps, resolveProps, withAppLinkFilters, withAssociatedDomains, withUrlScheme } from './setup';
+import { type AdtoPluginProps, resolveProps, withAppLinkFilters, withAssociatedDomains, withUrlScheme } from './setup';
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const pkg = require('../../package.json') as { name: string; version: string };
 
 /**
- * The Expo config plugin: the native setup DecTog links need, written into
+ * The Expo config plugin: the native setup AdTo links need, written into
  * the projects `expo prebuild` generates (see setup.ts). In app.json:
  *
- *   "plugins": [["react-native-dectog", { "username": "acme", "scheme": "acme" }]]
+ *   "plugins": [["react-native-adto", { "username": "acme", "scheme": "acme" }]]
  *
- * The API key is not a plugin option: it goes to `Dectog.initialize` in
+ * The API key is not a plugin option: it goes to `Adto.initialize` in
  * JavaScript, so a build never bakes a credential or a consent default
  * into native metadata.
  */
-const withDectog: ConfigPlugin<DectogPluginProps> = (config, props) => {
+const withAdto: ConfigPlugin<AdtoPluginProps> = (config, props) => {
   const { hosts, scheme } = resolveProps(props);
   config = withEntitlementsPlist(config, (c) => {
     c.modResults = withAssociatedDomains(c.modResults, hosts);
@@ -31,5 +31,5 @@ const withDectog: ConfigPlugin<DectogPluginProps> = (config, props) => {
   return config;
 };
 
-export type { DectogPluginProps };
-export default createRunOncePlugin(withDectog, pkg.name, pkg.version);
+export type { AdtoPluginProps };
+export default createRunOncePlugin(withAdto, pkg.name, pkg.version);

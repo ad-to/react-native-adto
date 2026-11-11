@@ -12,7 +12,7 @@ config.resolver.blockList = [
   new RegExp(path.resolve('..', 'node_modules', 'react-native').replace(/\\/g, '\\\\')),
 ];
 config.resolver.nodeModulesPaths = [path.resolve(__dirname, './node_modules'), path.resolve(__dirname, '../node_modules')];
-config.resolver.extraNodeModules = { 'react-native-dectog': '..' };
+config.resolver.extraNodeModules = { 'react-native-adto': '..' };
 config.watchFolders = [path.resolve(__dirname, '..')];
 
 module.exports = config;

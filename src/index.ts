@@ -1,31 +1,25 @@
-import { Dectog } from './Dectog';
+import { Adto } from './Adto';
 
-export default Dectog;
-export { Dectog, DectogSdk } from './Dectog';
+export default Adto;
+export { Adto, AdtoSdk } from './Adto';
 export type {
-  DectogConversion,
-  DectogDependencies,
-  DectogLinkFields,
-  DectogPurchaseType,
-  DectogStore,
-  DectogSubscription,
-  DectogTransactionType,
-} from './Dectog';
-export type { DectogAdvertisingId, DectogCollection, DectogConfig } from './config';
-export { DectogError } from './errors';
-export type { DectogErrorType } from './errors';
+  AdtoConversion,
+  AdtoDependencies,
+  AdtoLinkFields,
+  AdtoPurchaseType,
+  AdtoStore,
+  AdtoSubscription,
+  AdtoTransactionType,
+} from './Adto';
+export type { AdtoAdvertisingId, AdtoCollection, AdtoConfig } from './config';
+export { AdtoError } from './errors';
+export type { AdtoErrorType } from './errors';
 export { isResolved } from './models/click';
-export type { DectogClickParams, DectogLinkClick } from './models/click';
-export type {
-  DectogAppInstallLink,
-  DectogAppInstallResponse,
-  DectogAppleSearchAds,
-  DectogAppOpen,
-  DectogDeferredRoute,
-} from './models/install';
-export type { DectogLink, DectogLinkPage, DectogLinkResolution, DectogRoutingRule, DectogTempLink } from './models/links';
-export type { DectogDiagnostics, DectogEnvironment, DectogSdkConfig } from './models/sdkConfig';
+export type { AdtoClickParams, AdtoLinkClick } from './models/click';
+export type { AdtoAppInstallLink, AdtoAppInstallResponse, AdtoAppleSearchAds, AdtoAppOpen, AdtoDeferredRoute } from './models/install';
+export type { AdtoLink, AdtoLinkPage, AdtoLinkResolution, AdtoRoutingRule, AdtoTempLink } from './models/links';
+export type { AdtoDiagnostics, AdtoEnvironment, AdtoSdkConfig } from './models/sdkConfig';
 export type { NavigationRefLike, ScreenTrackingOptions } from './navigation';
-export { DectogPasteButton } from './PasteButton';
-export type { DectogPasteButtonProps } from './PasteButton';
+export { AdtoPasteButton } from './PasteButton';
+export type { AdtoPasteButtonProps } from './PasteButton';
 export { SDK_VERSION } from './version';

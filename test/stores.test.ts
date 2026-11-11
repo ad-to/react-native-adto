@@ -118,7 +118,7 @@ describe('the SDK settings cache', () => {
         androidAppScheme: null,
         iosBundleId: null,
         androidPackage: null,
-        linkHosts: ['acme.dectog.com'],
+        linkHosts: ['acme.adto.app'],
         username: 'acme',
         environment: 'live',
         cacheSeconds: 60,

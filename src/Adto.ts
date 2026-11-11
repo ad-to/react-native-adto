@@ -2,29 +2,29 @@ import {
   collectsAdId,
   collectsAppleSearchAdsToken,
   collectsDeviceTier,
-  type DectogCollection,
-  type DectogConfig,
+  type AdtoCollection,
+  type AdtoConfig,
   oemReferrersSetting,
   pasteboardSetting,
   type ResolvedConfig,
   resolveConfig,
   resolveReadClipboard,
 } from './config';
-import { DectogError } from './errors';
-import { type DectogLinkClick, makeLinkClick } from './models/click';
-import { type DectogAppInstallResponse, parseInstallResponse } from './models/install';
+import { AdtoError } from './errors';
+import { type AdtoLinkClick, makeLinkClick } from './models/click';
+import { type AdtoAppInstallResponse, parseInstallResponse } from './models/install';
 import type { Json } from './models/json';
 import {
-  type DectogLink,
-  type DectogLinkPage,
-  type DectogLinkResolution,
-  type DectogTempLink,
+  type AdtoLink,
+  type AdtoLinkPage,
+  type AdtoLinkResolution,
+  type AdtoTempLink,
   parseLink,
   parseLinkPage,
   parseLinkResolution,
   parseTempLink,
 } from './models/links';
-import { type DectogDiagnostics, type DectogSdkConfig, parseSdkConfig } from './models/sdkConfig';
+import { type AdtoDiagnostics, type AdtoSdkConfig, parseSdkConfig } from './models/sdkConfig';
 import { type HostEnvironment, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from './internal/environment';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { classifyInstallState } from './internal/installClassifier';
@@ -40,25 +40,25 @@ import { SdkConfigStore } from './internal/sdkConfigStore';
 import { SdkStateStore, validClickId } from './internal/sdkState';
 import { sdkSignatureHeaders } from './internal/signature';
 import { defaultFiles, type StateFiles } from './internal/storage';
-import { type LinkRef, parseDectogUrl } from './internal/urlParser';
+import { type LinkRef, parseAdtoUrl } from './internal/urlParser';
 import { type ParsedUri, parseUri } from './internal/uri';
 import { uuidV4 } from './internal/uuid';
 import { type NavigationRefLike, type ScreenTrackingOptions, trackNavigation } from './navigation';
 import { SDK_IDENTITY, SDK_VERSION } from './version';
 
 /** A listener registration; call `remove()` to stop listening. */
-export type DectogSubscription = { remove(): void };
+export type AdtoSubscription = { remove(): void };
 
 /** The store a purchase was made in. */
-export type DectogStore = 'app_store' | 'play';
+export type AdtoStore = 'app_store' | 'play';
 /** What was bought. */
-export type DectogPurchaseType = 'one_time' | 'subscription';
+export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
-export type DectogTransactionType = 'purchase' | 'refund' | 'cancel';
+export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
 
 /** Link fields for create and update; on update an omitted field keeps its
  *  value and '' clears it. */
-export type DectogLinkFields = {
+export type AdtoLinkFields = {
   target?: string;
   metadata?: Json;
   iosDeepLinkPath?: string;
@@ -74,25 +74,25 @@ export type DectogLinkFields = {
   creative?: string;
 };
 
-export type DectogConversion = {
+export type AdtoConversion = {
   revenue: number;
   currency?: string;
   eventName?: string;
   productId?: string;
   transactionId?: string;
   originalTransactionId?: string;
-  store?: DectogStore;
-  purchaseType?: DectogPurchaseType;
+  store?: AdtoStore;
+  purchaseType?: AdtoPurchaseType;
   quantity?: number;
   /** iOS: a StoreKit 2 `jwsRepresentation`; the server verifies it and takes
    *  the transaction id, price and currency from it. */
   appStoreJws?: string;
-  transactionType?: DectogTransactionType;
+  transactionType?: AdtoTransactionType;
   metadata?: Json;
 };
 
 /** The SDK's own dependencies, replaceable in tests. */
-export type DectogDependencies = {
+export type AdtoDependencies = {
   fetch?: typeof fetch;
   files?: StateFiles;
   environment?: () => HostEnvironment;
@@ -163,21 +163,21 @@ async function guard<T>(read: () => Promise<T | null>, timeoutMs = AUX_TIMEOUT_M
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * DecTog for React Native and Expo: links that open the app, deferred deep
+ * AdTo for React Native and Expo: links that open the app, deferred deep
  * links and install attribution, post-install events, and link management,
- * against your own DecTog server. Use the default export:
+ * against your own AdTo server. Use the default export:
  *
  * ```ts
- * import Dectog from 'react-native-dectog';
- * await Dectog.initialize({ apiKey: 'dtg_pub_…' });
- * Dectog.onLinkClick((click) => router.push(click.clickParams?.deepLink ?? '/'));
+ * import Adto from 'react-native-adto';
+ * await Adto.initialize({ apiKey: 'dtg_pub_…' });
+ * Adto.onLinkClick((click) => router.push(click.clickParams?.deepLink ?? '/'));
  * ```
  *
- * The same contract as every DecTog SDK (`docs/API_CONTRACT.md` in the
+ * The same contract as every AdTo SDK (`docs/API_CONTRACT.md` in the
  * server repository), held to the server's golden fixtures.
  */
-export class DectogSdk {
-  private readonly deps: Required<DectogDependencies>;
+export class AdtoSdk {
+  private readonly deps: Required<AdtoDependencies>;
   private config: ResolvedConfig | null = null;
   private env: HostEnvironment | null = null;
   private initialized = false;
@@ -185,9 +185,9 @@ export class DectogSdk {
   private installTracking: Promise<void> | null = null;
   private linkSubscription: { remove(): void } | null = null;
 
-  private readonly linkListeners = new Set<(click: DectogLinkClick) => void>();
-  private readonly installListeners = new Set<(verdict: DectogAppInstallResponse) => void>();
-  private currentInstall: DectogAppInstallResponse | null = null;
+  private readonly linkListeners = new Set<(click: AdtoLinkClick) => void>();
+  private readonly installListeners = new Set<(verdict: AdtoAppInstallResponse) => void>();
+  private currentInstall: AdtoAppInstallResponse | null = null;
 
   private readonly files: StateFiles;
   private readonly installState: InstallStateStore;
@@ -195,7 +195,7 @@ export class DectogSdk {
   private readonly sdkConfig: SdkConfigStore;
   private readonly eventQueue: EventQueue;
   private readonly linkDeduper = new LinkDeduper();
-  private readonly linkResults = new Map<string, Promise<DectogLinkClick>>();
+  private readonly linkResults = new Map<string, Promise<AdtoLinkClick>>();
   private readonly pasteboard: PasteboardGate;
   /** One random id per process, stamped on every event. */
   private readonly sessionId = uuidV4();
@@ -212,7 +212,7 @@ export class DectogSdk {
   private lastScreen: string | null = null;
   private recovering = false;
 
-  constructor(deps: DectogDependencies = {}) {
+  constructor(deps: AdtoDependencies = {}) {
     this.deps = {
       fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
       files: deps.files ?? defaultFiles(),
@@ -240,8 +240,8 @@ export class DectogSdk {
    * opened the app and start listening for links. Call once, early; a failed
    * call can be retried with a corrected config.
    */
-  initialize(config: DectogConfig): Promise<void> {
-    if (this.initialized) return Promise.reject(DectogError.configuration('Dectog is already initialized'));
+  initialize(config: AdtoConfig): Promise<void> {
+    if (this.initialized) return Promise.reject(AdtoError.configuration('Adto is already initialized'));
     this.initPromise ??= this.doInitialize(config).catch((e: unknown) => {
       this.initPromise = null;
       throw e;
@@ -249,9 +249,9 @@ export class DectogSdk {
     return this.initPromise;
   }
 
-  private async doInitialize(config: DectogConfig): Promise<void> {
+  private async doInitialize(config: AdtoConfig): Promise<void> {
     if (!config || typeof config.apiKey !== 'string' || config.apiKey.trim() === '') {
-      throw DectogError.configuration('DectogConfig.apiKey is required');
+      throw AdtoError.configuration('AdtoConfig.apiKey is required');
     }
     this.config = resolveConfig(config);
     try {
@@ -276,14 +276,14 @@ export class DectogSdk {
       // Later launches: a referrer that was not definitive, an AdServices
       // token that was not ready. Background.
       void this.maybeLateClaim();
-      this.log(`react-native-dectog ${SDK_VERSION} initialized`);
+      this.log(`react-native-adto ${SDK_VERSION} initialized`);
     } catch (e) {
       this.initialized = false;
       this.linkSubscription?.remove();
       this.linkSubscription = null;
-      throw e instanceof DectogError && e.type === 'configuration'
+      throw e instanceof AdtoError && e.type === 'configuration'
         ? e
-        : DectogError.configuration(`Failed to initialize: ${e instanceof Error ? e.message : String(e)}`);
+        : AdtoError.configuration(`Failed to initialize: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
@@ -303,19 +303,19 @@ export class DectogSdk {
 
   private ensureInitialized(): ResolvedConfig {
     if (!this.initialized || !this.config) {
-      throw DectogError.configuration('Dectog is not initialized. Call Dectog.initialize() first.');
+      throw AdtoError.configuration('Adto is not initialized. Call Adto.initialize() first.');
     }
     return this.config;
   }
 
   private log(message: string): void {
     // eslint-disable-next-line no-console
-    if (this.config?.debug) console.log(`[Dectog] ${message}`);
+    if (this.config?.debug) console.log(`[Adto] ${message}`);
   }
 
   private warn(message: string): void {
     // eslint-disable-next-line no-console
-    if (this.config?.debug) console.warn(`[Dectog] ${message}`);
+    if (this.config?.debug) console.warn(`[Adto] ${message}`);
   }
 
   private get os(): string {
@@ -334,16 +334,16 @@ export class DectogSdk {
   // Links that open the app
   // ============================================================
 
-  /** Every DecTog link that opens the app, cold start included (the cold
+  /** Every AdTo link that opens the app, cold start included (the cold
    *  start once per process). Returns the subscription. */
-  onLinkClick(listener: (click: DectogLinkClick) => void): DectogSubscription {
+  onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription {
     this.linkListeners.add(listener);
     return { remove: () => this.linkListeners.delete(listener) };
   }
 
   /** The install verdict: on the first launch, again when a late signal
    *  upgrades it. A late subscriber gets the current verdict at once. */
-  onAppInstalled(listener: (verdict: DectogAppInstallResponse) => void): DectogSubscription {
+  onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription {
     this.installListeners.add(listener);
     const current = this.currentInstall;
     if (current) void Promise.resolve().then(() => this.installListeners.has(listener) && listener(current));
@@ -351,11 +351,11 @@ export class DectogSdk {
   }
 
   /** The verdict this process received, if any. */
-  get currentAppInstall(): DectogAppInstallResponse | null {
+  get currentAppInstall(): AdtoAppInstallResponse | null {
     return this.currentInstall;
   }
 
-  private emitClick(click: DectogLinkClick): void {
+  private emitClick(click: AdtoLinkClick): void {
     for (const l of [...this.linkListeners]) {
       try {
         l(click);
@@ -365,7 +365,7 @@ export class DectogSdk {
     }
   }
 
-  private emitInstall(verdict: DectogAppInstallResponse): void {
+  private emitInstall(verdict: AdtoAppInstallResponse): void {
     this.currentInstall = verdict;
     for (const l of [...this.installListeners]) {
       try {
@@ -401,7 +401,7 @@ export class DectogSdk {
   }
 
   /** The link that opened the app at cold start, processed once per process. */
-  async getInitialLink(): Promise<DectogLinkClick | null> {
+  async getInitialLink(): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
     if (this.launchedFromHistory) return null;
     try {
@@ -415,17 +415,17 @@ export class DectogSdk {
         originalUrl: 'unknown',
         slug: 'unknown',
         username: 'unknown',
-        error: DectogError.link(`Failed to get initial link: ${String(e)}`),
+        error: AdtoError.link(`Failed to get initial link: ${String(e)}`),
       });
     }
   }
 
   /**
-   * Route a DecTog link tapped inside the app (a chat message, a
+   * Route an AdTo link tapped inside the app (a chat message, a
    * push) like one that opened it: the open is reported (not a click) and
-   * `onLinkClick` fires once. Null when [url] is not a DecTog link.
+   * `onLinkClick` fires once. Null when [url] is not an AdTo link.
    */
-  async handleUrl(url: string): Promise<DectogLinkClick | null> {
+  async handleUrl(url: string): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
     const uri = parseUri(url);
     if (!uri || !uri.scheme) return null;
@@ -447,7 +447,7 @@ export class DectogSdk {
           originalUrl: raw,
           slug: 'unknown',
           username: 'unknown',
-          error: DectogError.configuration('Dectog is not initialized'),
+          error: AdtoError.configuration('Adto is not initialized'),
         }),
       );
       return;
@@ -469,7 +469,7 @@ export class DectogSdk {
           originalUrl: raw,
           slug: 'unknown',
           username: 'unknown',
-          error: DectogError.link(`Failed to process link: ${String(e)}`),
+          error: AdtoError.link(`Failed to process link: ${String(e)}`),
         }),
       );
     }
@@ -477,7 +477,7 @@ export class DectogSdk {
 
   /** The processing of [uri], and whether it was already underway (the
    *  cold-start URL arrives twice, and again from getInitialLink). */
-  private processOnce(uri: ParsedUri, initial: boolean, inApp: boolean): [Promise<DectogLinkClick>, boolean] {
+  private processOnce(uri: ParsedUri, initial: boolean, inApp: boolean): [Promise<AdtoLinkClick>, boolean] {
     const key = uri.raw;
     if (!this.linkDeduper.shouldProcess(key, initial, this.deps.now())) {
       const seen = this.linkResults.get(key);
@@ -496,7 +496,7 @@ export class DectogSdk {
     return [processing, false];
   }
 
-  private async processLink(uri: ParsedUri, inApp: boolean): Promise<DectogLinkClick> {
+  private async processLink(uri: ParsedUri, inApp: boolean): Promise<AdtoLinkClick> {
     const originalUrl = uri.raw;
     const receivedAt = new Date(this.deps.now());
     const parsed = this.parseLink(uri);
@@ -505,7 +505,7 @@ export class DectogSdk {
         originalUrl,
         slug: 'unknown',
         username: 'unknown',
-        error: DectogError.link('Invalid DecTog URL format'),
+        error: AdtoError.link('Invalid AdTo URL format'),
         receivedAt,
       });
     }
@@ -524,10 +524,10 @@ export class DectogSdk {
 
     // A custom-domain link before the server named the account.
     if (!username) username = (await this.accountUsername()) ?? '';
-    this.log(`Processing DecTog link: username=${username}, slug=${slug}`);
+    this.log(`Processing AdTo link: username=${username}, slug=${slug}`);
     this.reportLink(username, slug, uri, bouncedClickId, receivedAt, inApp);
 
-    let linkResolution: DectogLinkResolution | null = null;
+    let linkResolution: AdtoLinkResolution | null = null;
     try {
       if (!username) throw new Error('the account of a custom-domain link is not known yet');
       linkResolution = await this.resolveLink(username, slug);
@@ -556,7 +556,7 @@ export class DectogSdk {
   private parseLink(uri: ParsedUri): LinkRef | null {
     const c = this.config;
     if (!c) return null;
-    return parseDectogUrl(uri, c.baseUrl, {
+    return parseAdtoUrl(uri, c.baseUrl, {
       linkRootDomain: c.linkRootDomain,
       // The custom domains the app lists, and the ones the server names.
       linkDomains: [...c.linkDomains, ...(this.sdkConfig.config?.linkHosts ?? [])],
@@ -590,7 +590,7 @@ export class DectogSdk {
     return `${SDK_IDENTITY} (${this.os})`;
   }
 
-  /** One raw request with a timeout; network failures throw DectogError. */
+  /** One raw request with a timeout; network failures throw AdtoError. */
   private async send(
     method: string,
     path: string,
@@ -604,7 +604,7 @@ export class DectogSdk {
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller?.abort();
-        reject(DectogError.network(`${failure}: request timed out`));
+        reject(AdtoError.network(`${failure}: request timed out`));
       }, timeoutMs);
     });
     try {
@@ -618,8 +618,8 @@ export class DectogSdk {
         timeout,
       ]);
     } catch (e) {
-      if (e instanceof DectogError) throw e;
-      throw DectogError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`);
+      if (e instanceof AdtoError) throw e;
+      throw AdtoError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -643,11 +643,11 @@ export class DectogSdk {
       try {
         return JSON.parse(text);
       } catch {
-        throw DectogError.network(`${opts.failure}: the server answered something that is not JSON`);
+        throw AdtoError.network(`${opts.failure}: the server answered something that is not JSON`);
       }
     }
     const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'), this.deps.now());
-    throw DectogError.fromResponse({
+    throw AdtoError.fromResponse({
       statusCode: res.status,
       body: text,
       fallbackMessage: `${opts.failure} (HTTP ${res.status})`,
@@ -672,7 +672,7 @@ export class DectogSdk {
   // Link management
   // ============================================================
 
-  private static linkBody(f: DectogLinkFields & { appId?: string }): Json {
+  private static linkBody(f: AdtoLinkFields & { appId?: string }): Json {
     const out: Json = {};
     const put = (k: string, v: unknown) => {
       if (v !== undefined && v !== null) out[k] = v;
@@ -695,9 +695,9 @@ export class DectogSdk {
   }
 
   /** Create a permanent link (needs an SDK key with links:write). */
-  async createLink(input: { slug: string; appId?: string } & DectogLinkFields): Promise<DectogLink> {
+  async createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink> {
     const json = await this.api('POST', '/api/v1/links', {
-      body: { slug: input.slug, ...DectogSdk.linkBody(input) },
+      body: { slug: input.slug, ...AdtoSdk.linkBody(input) },
       expect: 201,
       failure: 'Failed to create link',
     });
@@ -705,7 +705,7 @@ export class DectogSdk {
   }
 
   /** The customer's referral link, created on first use. */
-  async createReferralLink(input: { customerId: string; campaign?: string }): Promise<DectogLink> {
+  async createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink> {
     const json = await this.api('POST', '/api/v1/referral-links', {
       body: { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) },
       expect: 201,
@@ -715,16 +715,16 @@ export class DectogSdk {
     return parseLink(json as Json);
   }
 
-  async updateLink(slug: string, fields: DectogLinkFields): Promise<DectogLink> {
+  async updateLink(slug: string, fields: AdtoLinkFields): Promise<AdtoLink> {
     const json = await this.api('PUT', `/api/v1/links/${encodeURIComponent(slug)}`, {
-      body: DectogSdk.linkBody(fields),
+      body: AdtoSdk.linkBody(fields),
       failure: 'Failed to update link',
     });
     return parseLink(json as Json);
   }
 
   /** One page of links, newest first. */
-  async getLinks(options: { limit?: number; cursor?: string } = {}): Promise<DectogLinkPage> {
+  async getLinks(options: { limit?: number; cursor?: string } = {}): Promise<AdtoLinkPage> {
     const q: string[] = [];
     if (options.limit != null) q.push(`limit=${encodeURIComponent(String(options.limit))}`);
     if (options.cursor != null) q.push(`cursor=${encodeURIComponent(options.cursor)}`);
@@ -732,7 +732,7 @@ export class DectogSdk {
     return parseLinkPage(json as Json);
   }
 
-  async getLink(slug: string): Promise<DectogLink> {
+  async getLink(slug: string): Promise<AdtoLink> {
     const json = await this.api('GET', `/api/v1/links/${encodeURIComponent(slug)}`, { failure: 'Failed to fetch link' });
     return parseLink(json as Json);
   }
@@ -746,12 +746,12 @@ export class DectogSdk {
 
   async createTempLink(
     input: { target?: string; slug?: string; ttlSeconds?: number; ogTitle?: string; ogDescription?: string; ogImageUrl?: string } = {},
-  ): Promise<DectogTempLink> {
+  ): Promise<AdtoTempLink> {
     const json = await this.api('POST', '/api/v1/temp-links', {
       body: {
         ...(input.slug != null ? { slug: input.slug } : {}),
         ttlSeconds: input.ttlSeconds ?? 900,
-        ...DectogSdk.linkBody({
+        ...AdtoSdk.linkBody({
           target: input.target,
           ogTitle: input.ogTitle,
           ogDescription: input.ogDescription,
@@ -767,15 +767,15 @@ export class DectogSdk {
   async updateTempLink(
     slug: string,
     fields: { target?: string; ogTitle?: string; ogDescription?: string; ogImageUrl?: string },
-  ): Promise<DectogTempLink> {
+  ): Promise<AdtoTempLink> {
     const json = await this.api('PUT', `/api/v1/temp-links/${encodeURIComponent(slug)}`, {
-      body: DectogSdk.linkBody(fields),
+      body: AdtoSdk.linkBody(fields),
       failure: 'Failed to update temporary link',
     });
     return parseTempLink(json as Json);
   }
 
-  async getTempLink(slug: string): Promise<DectogTempLink> {
+  async getTempLink(slug: string): Promise<AdtoTempLink> {
     const json = await this.api('GET', `/api/v1/temp-links/${encodeURIComponent(slug)}`, { failure: 'Failed to fetch temporary link' });
     return parseTempLink(json as Json);
   }
@@ -787,7 +787,7 @@ export class DectogSdk {
   }
 
   /** A link as anyone may see it (public, unsigned). */
-  async resolveLink(username: string, slug: string): Promise<DectogLinkResolution> {
+  async resolveLink(username: string, slug: string): Promise<AdtoLinkResolution> {
     const json = await this.api('GET', `/api/v1/resolve/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`, {
       auth: false,
       failure: 'Failed to resolve link',
@@ -807,7 +807,7 @@ export class DectogSdk {
     else void this.fetchSdkConfig();
   }
 
-  private async fetchSdkConfig(timeoutMs?: number): Promise<DectogSdkConfig | null> {
+  private async fetchSdkConfig(timeoutMs?: number): Promise<AdtoSdkConfig | null> {
     if (!this.sdkState.enabled) return null;
     try {
       const pkg = (await guard(() => this.appInfo(), 3000))?.packageName;
@@ -830,7 +830,7 @@ export class DectogSdk {
    * verification of each link host, and the key's environment. Logs the
    * warnings with `enableDebugLogging`; never blocks the SDK.
    */
-  async diagnostics(): Promise<DectogDiagnostics> {
+  async diagnostics(): Promise<AdtoDiagnostics> {
     const config = this.ensureInitialized();
     const warnings: string[] = [];
     const server = (await this.fetchSdkConfig()) ?? this.sdkConfig.config;
@@ -955,7 +955,7 @@ export class DectogSdk {
         // When the link reached the device (Adjust click_time).
         client_click_time: receivedAt.toISOString(),
         ...(launchReferrer ? { launch_referrer: launchReferrer } : {}),
-        metadata: { react_native_dectog_version: SDK_VERSION, timestamp: new Date(this.deps.now()).toISOString() },
+        metadata: { react_native_adto_version: SDK_VERSION, timestamp: new Date(this.deps.now()).toISOString() },
       };
       for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('utm_')) body[k] = v;
       const linkParams: Record<string, string> = {};
@@ -1083,12 +1083,12 @@ export class DectogSdk {
   }
 
   /**
-   * The pasteboard's DecTog link, when it holds one that names a click: on
+   * The pasteboard's AdTo link, when it holds one that names a click: on
    * by default on iOS. The silent `hasURLs` check runs first, so the
    * pasteboard is only read (iOS 16+ alert) when it holds a URL. A read that
    * outlives the POST (the alert answered late) comes back as [late].
    */
-  private async readClipboardDectogUrl(): Promise<{ read: PastedLink | null; late: Promise<PastedLink | null> | null }> {
+  private async readClipboardAdtoUrl(): Promise<{ read: PastedLink | null; late: Promise<PastedLink | null> | null }> {
     const none = { read: null, late: null };
     const config = this.config;
     if (!config || (!this.isIOS && !this.isAndroid) || !this.readClipboard(config)) return none;
@@ -1107,7 +1107,7 @@ export class DectogSdk {
     }
   }
 
-  /** Only a DecTog URL that names a click is sent, with the mark of
+  /** Only an AdTo URL that names a click is sent, with the mark of
    *  this read; only a verdict that credits it clears, against that mark. */
   private async acceptClipboardText(raw: string | null): Promise<PastedLink | null> {
     const text = raw?.trim() ?? '';
@@ -1155,7 +1155,7 @@ export class DectogSdk {
     // A recovery registration happens mid-session; the
     // first-launch read would prompt again, credit whatever link the user
     // copied since and clear it. The server ignores it there anyway.
-    const clipboardP = state.recoveredFrom ? Promise.resolve({ read: null, late: null }) : this.readClipboardDectogUrl();
+    const clipboardP = state.recoveredFrom ? Promise.resolve({ read: null, late: null }) : this.readClipboardAdtoUrl();
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
     const asaP =
@@ -1208,7 +1208,7 @@ export class DectogSdk {
       put('utc_offset_min', utcOffsetMinutes(new Date(this.deps.now())));
       put('install_referrer', referrer.referrer);
       put('metadata', {
-        react_native_dectog_version: SDK_VERSION,
+        react_native_adto_version: SDK_VERSION,
         ...(this.env?.reactNativeVersion ? { react_native_version: this.env.reactNativeVersion } : {}),
         platform: this.os,
         is_mobile: this.isIOS || this.isAndroid,
@@ -1287,7 +1287,7 @@ export class DectogSdk {
 
   /** Two attempts with jittered backoff; Retry-After honoured up to 10 s.
    *  4xx other than 408/429 are not retried in this process. */
-  private async postInstallWithRetry(body: () => Json): Promise<DectogAppInstallResponse> {
+  private async postInstallWithRetry(body: () => Json): Promise<AdtoAppInstallResponse> {
     let last: unknown = null;
     for (let attempt = 1; attempt <= INSTALL_POST_ATTEMPTS; attempt++) {
       try {
@@ -1299,7 +1299,7 @@ export class DectogSdk {
         return parseInstallResponse(json as Json);
       } catch (e) {
         last = e;
-        if (!(e instanceof DectogError)) throw DectogError.network(`Network error while logging app install: ${String(e)}`);
+        if (!(e instanceof AdtoError)) throw AdtoError.network(`Network error while logging app install: ${String(e)}`);
         const decision = installRetryDecision(e.statusCode);
         if (decision !== 'retryNow' || attempt === INSTALL_POST_ATTEMPTS) throw e;
         const retryAfter = typeof e.details?.retry_after_ms === 'number' ? (e.details.retry_after_ms as number) : null;
@@ -1309,7 +1309,7 @@ export class DectogSdk {
         await sleep(delay);
       }
     }
-    throw last instanceof Error ? last : DectogError.network('Failed to log app install');
+    throw last instanceof Error ? last : AdtoError.network('Failed to log app install');
   }
 
   // ---- late claims ----
@@ -1317,7 +1317,7 @@ export class DectogSdk {
   /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
    *  after the registration. An upgraded verdict is emitted again. Null on
    *  404 (nothing left to upgrade). */
-  private async claim(installId: string, body: Json): Promise<DectogAppInstallResponse | null> {
+  private async claim(installId: string, body: Json): Promise<AdtoAppInstallResponse | null> {
     try {
       const json = await this.api('POST', `/api/v1/app-installs/${encodeURIComponent(installId)}/claim`, {
         body,
@@ -1329,7 +1329,7 @@ export class DectogSdk {
       if (verdict.claim === 'upgraded') this.emitInstall(verdict);
       return verdict;
     } catch (e) {
-      if (e instanceof DectogError && e.statusCode === 404) return null;
+      if (e instanceof AdtoError && e.statusCode === 404) return null;
       throw e;
     }
   }
@@ -1371,7 +1371,7 @@ export class DectogSdk {
     }
   }
 
-  /** A DecTog URL from the pasteboard (alert answered late) or the paste
+  /** An AdTo URL from the pasteboard (alert answered late) or the paste
    *  control. An upgraded verdict clears the pasteboard, against the
    *  mark of the read that found it. */
   private async claimClipboard(link: PastedLink, source: 'clipboard' | 'paste_control'): Promise<void> {
@@ -1388,13 +1388,13 @@ export class DectogSdk {
     }
   }
 
-  /** What `DectogPasteButton` pasted (iOS 16+ UIPasteControl).
+  /** What `AdtoPasteButton` pasted (iOS 16+ UIPasteControl).
    *  @internal The paste button calls it. */
   handlePastedUrl(url: string): void {
     const uri = parseUri(url);
     if (!uri || !uri.scheme || !this.config || !this.sdkState.enabled) return;
     if (!this.parseLink(uri)) {
-      this.log('Paste control: not a DecTog link, ignored');
+      this.log('Paste control: not an AdTo link, ignored');
       return;
     }
     if (!PasteboardGate.carriesClickTag(url)) {
@@ -1452,7 +1452,7 @@ export class DectogSdk {
    * alert, so the app can explain it first. Callable before `initialize`;
    * [collect] stands in for the config's until then. Always false on Android.
    */
-  async willShowPasteboardPrompt(options: { collect?: DectogCollection[] } = {}): Promise<boolean> {
+  async willShowPasteboardPrompt(options: { collect?: AdtoCollection[] } = {}): Promise<boolean> {
     const env = this.env ?? safeEnvironment(this.deps.environment);
     if (env?.os !== 'ios') return false;
     const setting = options.collect ? options.collect.includes('pasteboard') : this.config ? pasteboardSetting(this.config) : null;
@@ -1589,7 +1589,7 @@ export class DectogSdk {
 
   /** A purchase, renewal, refund or cancel. With `transactionId` and
    *  `store` one purchase reported twice counts once. */
-  async trackConversion(c: DectogConversion): Promise<void> {
+  async trackConversion(c: AdtoConversion): Promise<void> {
     const type = c.transactionType ?? 'purchase';
     const e: Json = { type: 'conversion', event_name: c.eventName ?? type, revenue: c.revenue };
     if (c.currency != null) e.currency = c.currency;
@@ -1641,7 +1641,7 @@ export class DectogSdk {
    * `captureParams` allows params). Call it once the container is ready and
    * keep the subscription.
    */
-  trackNavigation(ref: NavigationRefLike | null | undefined, options?: ScreenTrackingOptions): DectogSubscription {
+  trackNavigation(ref: NavigationRefLike | null | undefined, options?: ScreenTrackingOptions): AdtoSubscription {
     return trackNavigation(ref, (name, params) => this.trackScreenView(name, params), options);
   }
 
@@ -1692,7 +1692,7 @@ export class DectogSdk {
   /** The install verdict: the one this process received, else pulled from
    *  the server by device id (device tier) or install id. Null when the
    *  server knows no install for this device. */
-  async getAttributionData(): Promise<DectogAppInstallResponse | null> {
+  async getAttributionData(): Promise<AdtoAppInstallResponse | null> {
     this.ensureInitialized();
     if (this.currentInstall) return this.currentInstall;
     if (!this.sdkState.enabled) return null;
@@ -1708,7 +1708,7 @@ export class DectogSdk {
       void this.sdkState.setInstallId(verdict.installId);
       return verdict;
     } catch (e) {
-      if (e instanceof DectogError && e.statusCode === 404) {
+      if (e instanceof AdtoError && e.statusCode === 404) {
         // An install id the server lost: register again.
         if (e.code === 'install_not_found') void this.recoverInstall();
         return null;
@@ -1746,5 +1746,5 @@ function safeEnvironment(make: () => HostEnvironment): HostEnvironment | null {
   }
 }
 
-/** The SDK. `import Dectog from 'react-native-dectog'`. */
-export const Dectog = new DectogSdk();
+/** The SDK. `import Adto from 'react-native-adto'`. */
+export const Adto = new AdtoSdk();

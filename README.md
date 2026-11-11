@@ -1,32 +1,32 @@
 <p align="center">
-  <a href="https://dectog.com"><img src=".github/dectog-readme.png" alt="DecTog: React Native SDK" width="800"></a>
+  <a href="https://adto.app"><img src=".github/adto-readme.png" alt="AdTo: React Native SDK" width="800"></a>
 </p>
 
 <div align="center">
 
-# react-native-dectog
+# react-native-adto
 
-*Deep links, deferred deep links and install attribution for React Native and Expo, on your own DecTog server or the hosted one*
+*Deep links, deferred deep links and install attribution for React Native and Expo, on your own AdTo server or the hosted one*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 ![Expo SDK 57](https://img.shields.io/badge/Expo-SDK%2057-000020?style=flat-square&logo=expo&logoColor=white)
 ![React Native 0.86](https://img.shields.io/badge/React%20Native-0.86-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
 ![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
-[![Documentation](https://img.shields.io/badge/Docs-docs.dectog.com-141414?style=flat-square)](https://docs.dectog.com/react-native/)
+[![Documentation](https://img.shields.io/badge/Docs-docs.adto.app-141414?style=flat-square)](https://docs.adto.app/react-native/)
 
 [Requirements](#requirements) • [Install](#install) • [Use it](#use-it) • [Events](#events) • [Consent](#consent) • [Links](#links) • [Privacy](#what-the-sdk-collects) • [Reference](#reference)
 
 </div>
 
-The React Native and Expo SDK for [DecTog](https://dectog.com): links that open your app when it
+The React Native and Expo SDK for [AdTo](https://adto.app): links that open your app when it
 is installed and the store when it is not, deferred deep links that survive the install, install
-attribution you can audit, and post-install events, against your own DecTog server or the hosted
+attribution you can audit, and post-install events, against your own AdTo server or the hosted
 one.
 
-It speaks the same contract as the Flutter SDK, [`flutter_dectog`](https://github.com/DecTog/flutter_dectog),
+It speaks the same contract as the Flutter SDK, [`flutter_adto`](https://github.com/ad-to/flutter_adto),
 and is held to the same golden fixtures: the server's wire responses and the link-URL cases every
-DecTog SDK runs. The native reads (store install referrers, the pasteboard, the paste button, the
+AdTo SDK runs. The native reads (store install referrers, the pasteboard, the paste button, the
 Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source.
 
 > [!NOTE]
@@ -39,13 +39,13 @@ Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source
 - iOS 16.4+, Android 7+ (API 24).
 - A development build: the SDK has native code. In Expo Go it delivers links but registers no
   install and keeps nothing between launches, and says so in debug logs.
-- A DecTog account and an **SDK key** (`dtg_pub_…`, dashboard Settings → SDK keys). Never ship the
+- An AdTo account and an **SDK key** (`dtg_pub_…`, dashboard Settings → SDK keys). Never ship the
   account key (`dtg_…`): it can delete links.
 
 ## Install
 
 ```sh
-npx expo install react-native-dectog
+npx expo install react-native-adto
 ```
 
 ### Platform setup with the config plugin (Expo)
@@ -57,15 +57,15 @@ them when `expo prebuild` generates the native projects. In `app.json`:
 {
   "expo": {
     "scheme": "acme",
-    "plugins": [["react-native-dectog", { "username": "acme", "scheme": "acme" }]]
+    "plugins": [["react-native-adto", { "username": "acme", "scheme": "acme" }]]
   }
 }
 ```
 
 | Option | Meaning |
 |---|---|
-| `username` | Your DecTog username: links are `https://<username>.<rootDomain>/<slug>`. |
-| `rootDomain` | The link root, default `dectog.com` (the hosted service). Self-hosted: your link root. |
+| `username` | Your AdTo username: links are `https://<username>.<rootDomain>/<slug>`. |
+| `rootDomain` | The link root, default `adto.app`. An account on the old DecTog service: `dectog.com`. |
 | `linkDomains` | Custom link domains the account serves links on, e.g. `["go.acme.com"]`. |
 | `scheme` | The app's URL scheme, as on the dashboard's Apps page. |
 | `testEnvironment` | Also `t-<username>.<rootDomain>`, the test environment's host. |
@@ -78,7 +78,7 @@ API key is not a plugin option: it goes to `initialize`, in JavaScript.
 
 ### Bare React Native
 
-Add the same by hand: the Associated Domains capability with `applinks:<username>.dectog.com`
+Add the same by hand: the Associated Domains capability with `applinks:<username>.adto.app`
 (and each custom domain) in Xcode, and on the main activity:
 
 ```xml
@@ -87,7 +87,7 @@ Add the same by hand: the Associated Domains capability with `applinks:<username
   <category android:name="android.intent.category.DEFAULT" />
   <category android:name="android.intent.category.BROWSABLE" />
   <data android:scheme="https" />
-  <data android:host="acme.dectog.com" />
+  <data android:host="acme.adto.app" />
 </intent-filter>
 ```
 
@@ -98,22 +98,22 @@ Links reach the SDK through React Native's `Linking`, so the iOS app delegate mu
 ## Use it
 
 ```tsx
-import Dectog from 'react-native-dectog';
+import Adto from 'react-native-adto';
 
 // Subscribe first: the link that opened the app arrives during initialize.
-Dectog.onLinkClick((click) => {
+Adto.onLinkClick((click) => {
   // Route on dec_deeplink, else on the link's own deep-link path.
   const route = click.clickParams?.deepLink ?? click.linkResolution?.iosDeepLinkPath;
   if (route) router.push(`/${route}`);
 });
 
 // A new install that came from a link: route the same way.
-Dectog.onAppInstalled((verdict) => {
+Adto.onAppInstalled((verdict) => {
   const route = verdict.deepLink ?? verdict.routing?.deepLink;
   if (route) router.push(`/${route}`);
 });
 
-await Dectog.initialize({ apiKey: 'dtg_pub_…' }); // self-hosted: baseUrl, linkRootDomain
+await Adto.initialize({ apiKey: 'dtg_pub_…' });
 ```
 
 `initialize` registers the install once per install (retried on later launches with the same
@@ -125,10 +125,10 @@ that opened the app. `verdict.matched` says whether a link is credited, `matchSo
 ### Events
 
 ```ts
-await Dectog.identify({ customerId: user.id });          // the first one on a new install is the signup lead
-await Dectog.trackConversion({ revenue: 9.99, currency: 'USD', transactionId: purchase.id, store: 'app_store' });
-await Dectog.trackEvent('level_up', { level: 3 });
-await Dectog.trackScreenView('product', { id: 42 });     // outside every event total
+await Adto.identify({ customerId: user.id });          // the first one on a new install is the signup lead
+await Adto.trackConversion({ revenue: 9.99, currency: 'USD', transactionId: purchase.id, store: 'app_store' });
+await Adto.trackEvent('level_up', { level: 3 });
+await Adto.trackScreenView('product', { id: 42 });     // outside every event total
 ```
 
 Events wait in a durable queue on the device and go out in batches; each carries the link that
@@ -138,7 +138,7 @@ report every screen instead:
 ```tsx
 const ref = useNavigationContainerRef(); // @react-navigation/native or expo-router
 useEffect(() => {
-  const sub = Dectog.trackNavigation(ref, { captureParams: ['id'] });
+  const sub = Adto.trackNavigation(ref, { captureParams: ['id'] });
   return () => sub.remove();
 }, [ref]);
 ```
@@ -149,8 +149,8 @@ both.
 ### Consent
 
 ```ts
-await Dectog.initialize({ apiKey, enabled: false }); // nothing is sent until the user agrees
-await Dectog.setEnabled(true);                        // the install, held events and the link report go out
+await Adto.initialize({ apiKey, enabled: false }); // nothing is sent until the user agrees
+await Adto.setEnabled(true);                        // the install, held events and the link report go out
 ```
 
 While collection is off the SDK makes no request of its own and never reads the pasteboard;
@@ -160,21 +160,21 @@ stored and wins over `enabled` on later launches.
 ### The iOS paste alert
 
 On iOS 16+ reading the pasteboard shows the system "Allow paste" alert. The SDK reads it only on
-the first launch, only when a URL is there (checked silently first), and sends only a DecTog link
-that names a click. `Dectog.willShowPasteboardPrompt()` tells you beforehand, and
-`<DectogPasteButton />` (Apple's `UIPasteControl`) lets the user paste an invite link without the
+the first launch, only when a URL is there (checked silently first), and sends only an AdTo link
+that names a click. `Adto.willShowPasteboardPrompt()` tells you beforehand, and
+`<AdtoPasteButton />` (Apple's `UIPasteControl`) lets the user paste an invite link without the
 alert. Turn the read off with `collect: ['deviceTier', 'oemReferrers']`.
 
 ### Links
 
 `createLink`, `getLinks`, `updateLink`, `deleteLink`, `createTempLink`, `resolveLink` and
 `createReferralLink` manage links from the app (creating and changing them needs an SDK key with
-`links:write`). `handleUrl(url)` routes a DecTog link tapped inside the app.
+`links:write`). `handleUrl(url)` routes an AdTo link tapped inside the app.
 
 ### Checking the setup
 
 ```ts
-const report = await Dectog.diagnostics();
+const report = await Adto.diagnostics();
 report.warnings; // e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
 ```
 
@@ -187,11 +187,11 @@ its test environment.
 Exactly what the Flutter SDK collects, under the same `collect` switches: the device tier (device
 id, model, OS, screen, connectivity, carrier; the text size and Increase Contrast settings on iOS
 only, dark mode and reduce motion on both), the store install referrers on Android, a copied
-DecTog link on iOS, and what the app passes to the event calls. It never reads an advertising id;
+AdTo link on iOS, and what the app passes to the event calls. It never reads an advertising id;
 an app that wants one on the install passes `advertisingIdProvider`. The iOS privacy manifest is
 bundled; the store disclosures for each switch are in
-[doc/api-reference.md](doc/api-reference.md#dectogconfig) and on
-[docs.dectog.com](https://docs.dectog.com/sdk/device-data-and-privacy/). On Android the library
+[doc/api-reference.md](doc/api-reference.md#adtoconfig) and on
+[docs.adto.app](https://docs.adto.app/sdk/device-data-and-privacy/). On Android the library
 adds two normal permissions (no prompt): `ACCESS_NETWORK_STATE` and Huawei AppGallery's
 `GET_COMMON_DATA`.
 
@@ -204,11 +204,11 @@ adds two normal permissions (no prompt): `ACCESS_NETWORK_STATE` and Huawei AppGa
 
 - [doc/api-reference.md](doc/api-reference.md): every public type and member.
 - `llms.txt` in the package: the same for AI coding agents.
-- [docs.dectog.com](https://docs.dectog.com/react-native/): setup, attribution, events, privacy.
+- [docs.adto.app](https://docs.adto.app/react-native/): setup, attribution, events, privacy.
 - `example/`: an Expo app with every flow (`npm run android` / `npm run ios` there, after setting
-  `EXPO_PUBLIC_DECTOG_API_KEY` and `DECTOG_USERNAME`).
-- Related: the [server](https://github.com/DecTog/dectog) and the
-  [Flutter SDK](https://github.com/DecTog/flutter_dectog), the reference implementation.
+  `EXPO_PUBLIC_ADTO_API_KEY` and `ADTO_USERNAME`).
+- Related: the [server](https://github.com/ad-to/adto) and the
+  [Flutter SDK](https://github.com/ad-to/flutter_adto), the reference implementation.
 
 ## Development
 
@@ -216,9 +216,9 @@ adds two normal permissions (no prompt): `ACCESS_NETWORK_STATE` and Huawei AppGa
 npm install
 npm test                 # Jest: the SDK end to end with the native module faked, the plugin
 npm run typecheck
-npm run sync:check       # the shared fixtures and native files match flutter_dectog and the server
+npm run sync:check       # the shared fixtures and native files match flutter_adto and the server
 ```
 
 `tool/sync_shared.sh` copies the server's wire fixtures, the shared URL cases and the shared native
-files from the sibling `dectog` and `flutter_dectog` checkouts; change native reads in
-`flutter_dectog` first, then sync. See [CONTRIBUTING.md](CONTRIBUTING.md).
+files from the sibling `adto` and `flutter_adto` checkouts; change native reads in
+`flutter_adto` first, then sync. See [CONTRIBUTING.md](CONTRIBUTING.md).

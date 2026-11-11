@@ -1,7 +1,7 @@
 import { bool, date, int, isObject, type Json, obj, req, reqDate, str, strings } from './json';
 
 /** A routing rule of a link: who it applies to and where it sends them. */
-export type DectogRoutingRule = {
+export type AdtoRoutingRule = {
   name: string | null;
   countries: string[] | null;
   languages: string[] | null;
@@ -16,7 +16,7 @@ export type DectogRoutingRule = {
   androidDeepLinkPath: string | null;
 };
 
-export function parseRoutingRule(j: Json): DectogRoutingRule {
+export function parseRoutingRule(j: Json): AdtoRoutingRule {
   return {
     name: str(j, 'name'),
     countries: strings(j, 'countries'),
@@ -33,7 +33,7 @@ export function parseRoutingRule(j: Json): DectogRoutingRule {
 }
 
 /** A permanent link (`/api/v1/links`). */
-export type DectogLink = {
+export type AdtoLink = {
   id: string;
   slug: string;
   /** Null when the link follows its app's fallback URL. */
@@ -61,7 +61,7 @@ export type DectogLink = {
   iosTapToStore: boolean | null;
   mobileInterstitial: boolean | null;
   appendClickId: boolean | null;
-  routingRules: DectogRoutingRule[] | null;
+  routingRules: AdtoRoutingRule[] | null;
   templateId: string | null;
   utmSource: string | null;
   utmMedium: string | null;
@@ -77,7 +77,7 @@ export type DectogLink = {
   deletedAt: Date | null;
 };
 
-export function parseLink(j: Json): DectogLink {
+export function parseLink(j: Json): AdtoLink {
   const rules = Array.isArray(j.routing_rules) ? (j.routing_rules as unknown[]).filter(isObject).map(parseRoutingRule) : null;
   return {
     id: str(j, 'id') ?? '',
@@ -122,21 +122,21 @@ export function parseLink(j: Json): DectogLink {
 }
 
 /** One page of `getLinks`, newest first. */
-export type DectogLinkPage = {
-  links: DectogLink[];
+export type AdtoLinkPage = {
+  links: AdtoLink[];
   /** Pass to `getLinks({ cursor })` for the next page; null on the last one. */
   nextCursor: string | null;
   hasMore: boolean;
 };
 
-export function parseLinkPage(j: Json): DectogLinkPage {
+export function parseLinkPage(j: Json): AdtoLinkPage {
   const data = Array.isArray(j.data) ? (j.data as unknown[]).filter(isObject).map(parseLink) : [];
   const nextCursor = str(j, 'next_cursor');
   return { links: data, nextCursor, hasMore: nextCursor != null };
 }
 
 /** A temporary link (`/api/v1/temp-links`). */
-export type DectogTempLink = {
+export type AdtoTempLink = {
   id: string;
   slug: string;
   target: string | null;
@@ -155,7 +155,7 @@ export type DectogTempLink = {
   deletedAt: Date | null;
 };
 
-export function parseTempLink(j: Json): DectogTempLink {
+export function parseTempLink(j: Json): AdtoTempLink {
   return {
     id: str(j, 'id') ?? '',
     slug: req(j, 'slug'),
@@ -176,7 +176,7 @@ export function parseTempLink(j: Json): DectogTempLink {
 }
 
 /** A link as the public resolve route describes it. */
-export type DectogLinkResolution = {
+export type AdtoLinkResolution = {
   id: string;
   slug: string;
   target: string | null;
@@ -192,7 +192,7 @@ export type DectogLinkResolution = {
   androidDeepLinkPath: string | null;
 };
 
-export function parseLinkResolution(j: Json): DectogLinkResolution {
+export function parseLinkResolution(j: Json): AdtoLinkResolution {
   return {
     id: req(j, 'id'),
     slug: req(j, 'slug'),

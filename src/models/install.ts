@@ -1,15 +1,15 @@
-import { type DectogClickParams, clickParamsToJson, parseClickParams } from './click';
+import { type AdtoClickParams, clickParamsToJson, parseClickParams } from './click';
 import { bool, date, int, isObject, type Json, obj, req, reqDate, str } from './json';
 
-/** The DecTog link that last opened the installed app. */
-export type DectogAppOpen = { username: string; slug: string; clickId: string | null; openedAt: Date };
+/** The AdTo link that last opened the installed app. */
+export type AdtoAppOpen = { username: string; slug: string; clickId: string | null; openedAt: Date };
 
-export function parseAppOpen(j: Json): DectogAppOpen {
+export function parseAppOpen(j: Json): AdtoAppOpen {
   return { username: req(j, 'username'), slug: req(j, 'slug'), clickId: str(j, 'click_id'), openedAt: date(j, 'opened_at') ?? new Date(0) };
 }
 
 /** The credited permanent link, as the verdict describes it. */
-export type DectogAppInstallLink = {
+export type AdtoAppInstallLink = {
   slug: string;
   target: string | null;
   url: string;
@@ -22,7 +22,7 @@ export type DectogAppInstallLink = {
   referrerCustomerId: string | null;
 };
 
-export function parseAppInstallLink(j: Json): DectogAppInstallLink {
+export function parseAppInstallLink(j: Json): AdtoAppInstallLink {
   return {
     slug: req(j, 'slug'),
     target: str(j, 'target'),
@@ -34,16 +34,16 @@ export function parseAppInstallLink(j: Json): DectogAppInstallLink {
 }
 
 /** Where to route a user the probabilistic match did not credit (medium confidence). */
-export type DectogDeferredRoute = {
+export type AdtoDeferredRoute = {
   username: string | null;
   slug: string | null;
   deepLink: string | null;
-  clickParams: DectogClickParams | null;
+  clickParams: AdtoClickParams | null;
   confidence: string | null;
   clickedAt: Date | null;
 };
 
-export function parseDeferredRoute(j: Json): DectogDeferredRoute {
+export function parseDeferredRoute(j: Json): AdtoDeferredRoute {
   const params = obj(j, 'click_params');
   return {
     username: str(j, 'username'),
@@ -56,7 +56,7 @@ export function parseDeferredRoute(j: Json): DectogDeferredRoute {
 }
 
 /** Apple Search Ads, as Apple's attribution API answered for the install. */
-export type DectogAppleSearchAds = {
+export type AdtoAppleSearchAds = {
   /** 'pending' until Apple answers, then 'resolved', 'failed', … */
   status: string;
   attribution: boolean | null;
@@ -74,7 +74,7 @@ export type DectogAppleSearchAds = {
   supplyPlacement: string | null;
 };
 
-export function parseAppleSearchAds(j: Json): DectogAppleSearchAds {
+export function parseAppleSearchAds(j: Json): AdtoAppleSearchAds {
   const s = (k: string) => {
     const v = str(j, k);
     return v ? v : null;
@@ -98,13 +98,13 @@ export function parseAppleSearchAds(j: Json): DectogAppleSearchAds {
 }
 
 /**
- * The install verdict: whether a DecTog link is credited with the install,
+ * The install verdict: whether an AdTo link is credited with the install,
  * how (`matchSource`, `matchConfidence`), where to route the user
  * (`deepLink`, `clickParams`, or `routing` at medium confidence), and the
  * install's identity. Emitted by `onAppInstalled` (again when a late signal
  * upgrades it) and returned by `getAttributionData()`.
  */
-export type DectogAppInstallResponse = {
+export type AdtoAppInstallResponse = {
   /** Credited to a link. */
   matched: boolean;
   /** 'non-organic' | 'organic' */
@@ -113,20 +113,20 @@ export type DectogAppInstallResponse = {
   matchSource: string | null;
   referrerSource: string | null;
   fraudFlags: string[];
-  lastOpen: DectogAppOpen | null;
+  lastOpen: AdtoAppOpen | null;
   username: string | null;
   slug: string | null;
   installId: string | null;
   clickedAt: Date | null;
-  link: DectogAppInstallLink | null;
+  link: AdtoAppInstallLink | null;
   /** The permanent link's metadata. */
   customParameters: Json | null;
-  clickParams: DectogClickParams | null;
+  clickParams: AdtoClickParams | null;
   /** The route to open: `dec_deeplink`, else the link's deep-link path. */
   deepLink: string | null;
   /** 'guaranteed' | 'high' | 'medium' | 'low' */
   matchConfidence: string | null;
-  routing: DectogDeferredRoute | null;
+  routing: AdtoDeferredRoute | null;
   /** The server replayed the stored verdict of a retried registration. */
   replayed: boolean;
   isReinstall: boolean;
@@ -135,10 +135,10 @@ export type DectogAppInstallResponse = {
   /** Late claims: 'upgraded' | 'unchanged' | … */
   claim: string | null;
   claimReason: string | null;
-  appleSearchAds: DectogAppleSearchAds | null;
+  appleSearchAds: AdtoAppleSearchAds | null;
 };
 
-export function parseInstallResponse(j: Json): DectogAppInstallResponse {
+export function parseInstallResponse(j: Json): AdtoAppInstallResponse {
   const matched = j.matched === true;
   const lastOpen = obj(j, 'last_open');
   const params = obj(j, 'click_params');
@@ -172,7 +172,7 @@ export function parseInstallResponse(j: Json): DectogAppInstallResponse {
 }
 
 /** The verdict back in the server's shape (for logs and storage). */
-export function installResponseToJson(r: DectogAppInstallResponse): Json {
+export function installResponseToJson(r: AdtoAppInstallResponse): Json {
   const out: Json = { matched: r.matched, type: r.type };
   const put = (k: string, v: unknown) => {
     if (v != null) out[k] = v;

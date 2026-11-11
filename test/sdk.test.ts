@@ -1,13 +1,13 @@
 import { createHash, createHmac } from 'crypto';
-import type { DectogSdk } from '../src/Dectog';
-import type { DectogLinkClick } from '../src/models/click';
-import type { DectogAppInstallResponse } from '../src/models/install';
+import type { AdtoSdk } from '../src/Adto';
+import type { AdtoLinkClick } from '../src/models/click';
+import type { AdtoAppInstallResponse } from '../src/models/install';
 import { setNativeModuleForTest } from '../src/internal/native';
 import { SDK_VERSION } from '../src/version';
 import { config, Harness, wire } from './harness';
 
 let h: Harness;
-let sdk: DectogSdk;
+let sdk: AdtoSdk;
 
 beforeEach(() => {
   h = new Harness();
@@ -20,14 +20,14 @@ afterEach(async () => {
 
 describe('the first launch', () => {
   it('registers the install once, signed and identified, and emits the verdict', async () => {
-    const verdicts: DectogAppInstallResponse[] = [];
+    const verdicts: AdtoAppInstallResponse[] = [];
     sdk.onAppInstalled((v) => verdicts.push(v));
     await sdk.initialize(config);
     await h.settle();
     const installs = h.requests.filter((r) => r.path === '/api/v1/app-installs');
     expect(installs).toHaveLength(1);
     const r = installs[0];
-    expect(r.headers['x-dectog-sdk']).toBe(`react-native-dectog/${SDK_VERSION}`);
+    expect(r.headers['x-dectog-sdk']).toBe(`react-native-adto/${SDK_VERSION}`);
     expect(r.headers.authorization).toBe(`Bearer ${config.apiKey}`);
     // The signature verifies like the worker's verifySdkSignature.
     const ts = r.headers['x-dectog-timestamp'];
@@ -48,13 +48,13 @@ describe('the first launch', () => {
       screen_height: '2424',
       screen_density: '2.625',
       connectivity_type: 'wifi',
-      package_name: 'app.dectog.harness',
+      package_name: 'app.adto.harness',
       attempt: 1,
       referrer_status: 'organic',
       install_state: 'install',
     });
     expect(body.install_attempt_id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(body.metadata).toMatchObject({ react_native_dectog_version: SDK_VERSION, logged_via: 'react_native_sdk_auto' });
+    expect(body.metadata).toMatchObject({ react_native_adto_version: SDK_VERSION, logged_via: 'react_native_sdk_auto' });
     expect(verdicts).toHaveLength(1);
     expect(sdk.currentAppInstall?.matched).toBe(false);
   });
@@ -104,8 +104,8 @@ describe('the first launch', () => {
 
 describe('links that open the app', () => {
   it('a tapped link is reported as a click and an open, with its dec_* and utm_* values only', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring?dec_campaign=chat&utm_source=mail&email=ana%40example.com#top';
-    const clicks: DectogLinkClick[] = [];
+    h.initialLink = 'https://demo.adto.app/spring?dec_campaign=chat&utm_source=mail&email=ana%40example.com#top';
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
     await h.settle();
@@ -129,11 +129,11 @@ describe('links that open the app', () => {
   });
 
   it('the cold-start link is processed once, however often it arrives', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
-    const clicks: DectogLinkClick[] = [];
+    h.initialLink = 'https://demo.adto.app/spring';
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
-    h.open('https://demo.dectog.com/spring');
+    h.open('https://demo.adto.app/spring');
     const initial = await sdk.getInitialLink();
     await h.settle();
     expect(initial?.slug).toBe('spring');
@@ -142,9 +142,9 @@ describe('links that open the app', () => {
   });
 
   it('a relaunch from recents replays nothing (Android)', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
+    h.initialLink = 'https://demo.adto.app/spring';
     h.native.getLaunchInfo = async () => ({ fromHistory: true, hasIntentData: true });
-    const clicks: DectogLinkClick[] = [];
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
     await h.settle();
@@ -154,7 +154,7 @@ describe('links that open the app', () => {
   });
 
   it('an auth callback is neither reported nor emitted', async () => {
-    const clicks: DectogLinkClick[] = [];
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
     h.open('fb1234567890://authorize/#access_token=secret');
@@ -164,7 +164,7 @@ describe('links that open the app', () => {
   });
 
   it('a custom-scheme link is named by dtg_l; an app route is not a link', async () => {
-    const clicks: DectogLinkClick[] = [];
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
     h.open('istoria://products/42?dtg_click=abc12345&dtg_l=demo/welcome');
@@ -195,10 +195,10 @@ describe('links that open the app', () => {
   it('handleUrl routes an in-app link once, as an open and not a click', async () => {
     await sdk.initialize(config);
     await h.settle();
-    const clicks: DectogLinkClick[] = [];
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
-    const click = await sdk.handleUrl('https://demo.dectog.com/spring?utm_source=chat');
-    const again = await sdk.handleUrl('https://demo.dectog.com/spring?utm_source=chat');
+    const click = await sdk.handleUrl('https://demo.adto.app/spring?utm_source=chat');
+    const again = await sdk.handleUrl('https://demo.adto.app/spring?utm_source=chat');
     await h.settle();
     expect(click).toMatchObject({ slug: 'spring', inApp: true });
     expect(again?.slug).toBe('spring');
@@ -212,7 +212,7 @@ describe('links that open the app', () => {
 
 describe('events', () => {
   it('ride the queue with the customer, the session and the open that preceded them', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
+    h.initialLink = 'https://demo.adto.app/spring';
     await sdk.initialize(config);
     await h.settle();
     await sdk.identify({ customerId: 'u-1', email: 'a@b.c' });
@@ -268,7 +268,7 @@ describe('events', () => {
   });
 
   it('a link with a malformed dtg_click opens the app without it, and later events still go', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring?dtg_click=bad';
+    h.initialLink = 'https://demo.adto.app/spring?dtg_click=bad';
     await sdk.initialize(config);
     await h.settle();
     await sdk.trackEvent('checkout');
@@ -281,14 +281,14 @@ describe('events', () => {
   });
 
   it('an open the server refused leaves the earlier open on later events', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
+    h.initialLink = 'https://demo.adto.app/spring';
     h.answer = async (sent) =>
       sent.path === '/api/v1/app-opens' && JSON.parse(sent.body).slug === 'paused'
         ? { status: 410, body: '{"error":{"code":"link_paused","message":"This link is paused","request_id":"r"}}' }
         : undefined;
     await sdk.initialize(config);
     await h.settle();
-    await sdk.handleUrl('https://demo.dectog.com/paused');
+    await sdk.handleUrl('https://demo.adto.app/paused');
     await h.settle();
     await sdk.trackEvent('checkout');
     await sdk.flush();
@@ -331,8 +331,8 @@ describe('consent mode', () => {
   const waiting = { ...config, enabled: false };
 
   it('sends nothing until setEnabled(true), then the install, the held events and the link report', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
-    const clicks: DectogLinkClick[] = [];
+    h.initialLink = 'https://demo.adto.app/spring';
+    const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(waiting);
     await sdk.trackEvent('opened_cart');
@@ -351,7 +351,7 @@ describe('consent mode', () => {
   });
 
   it('a revoke drops the held link report, keeps the held events', async () => {
-    h.initialLink = 'https://demo.dectog.com/spring';
+    h.initialLink = 'https://demo.adto.app/spring';
     await sdk.initialize(waiting);
     await sdk.trackEvent('before_revoke');
     await sdk.setEnabled(false);
@@ -382,9 +382,9 @@ describe('settings, diagnostics and identity', () => {
     const cfg = h.paths.indexOf('GET /api/v1/sdk-config');
     expect(cfg).toBeGreaterThanOrEqual(0);
     expect(cfg).toBeLessThan(h.paths.indexOf('POST /api/v1/app-installs'));
-    expect(h.requests[cfg].query.get('package')).toBe('app.dectog.harness');
+    expect(h.requests[cfg].query.get('package')).toBe('app.adto.harness');
     const report = await sdk.diagnostics();
-    expect(report.serverConfig?.linkHosts).toEqual(['go.acme.app', 'acme.dectog.com']);
+    expect(report.serverConfig?.linkHosts).toEqual(['go.acme.app', 'acme.dectog.com']); // as in the server's fixture
   });
 
   it('diagnostics warns about a key from the other environment', async () => {
@@ -397,11 +397,11 @@ describe('settings, diagnostics and identity', () => {
 
   it('Android: a link host App Links did not verify', async () => {
     h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
-    h.native.getDomainVerification = async () => ({ 'acme.dectog.com': 'verified' });
+    h.native.getDomainVerification = async () => ({ 'acme.dectog.com': 'verified' }); // the fixture's host
     await sdk.initialize(config);
     const report = await sdk.diagnostics();
     expect(report.warnings).toEqual([
-      'The dashboard has package com.example.testapp, this build is app.dectog.harness.',
+      'The dashboard has package com.example.testapp, this build is app.adto.harness.',
       'Android App Links: go.acme.app is not declared in the manifest intent filter.',
     ]);
   });
@@ -541,7 +541,7 @@ describe('iOS', () => {
     let changeCount = 7;
     let cleared = 0;
     h.native.pasteboardHasUrl = async () => true;
-    h.native.readPasteboardUrl = async () => 'https://demo.dectog.com/spring?dtg_click=abc12345';
+    h.native.readPasteboardUrl = async () => 'https://demo.adto.app/spring?dtg_click=abc12345';
     h.native.pasteboardChangeCount = async () => changeCount;
     h.native.clearPasteboard = async () => (cleared++, true);
     h.responses['/api/v1/app-installs'] = {
@@ -550,7 +550,7 @@ describe('iOS', () => {
     await sdk.initialize(config);
     await h.settle();
     const body = h.bodies('/api/v1/app-installs')[0];
-    expect(body).toMatchObject({ clipboard_url: 'https://demo.dectog.com/spring?dtg_click=abc12345', os: 'ios', install_state: 'install' });
+    expect(body).toMatchObject({ clipboard_url: 'https://demo.adto.app/spring?dtg_click=abc12345', os: 'ios', install_state: 'install' });
     expect(body.referrer_status).toBe('not_android');
     expect(cleared).toBe(1);
     void changeCount;
@@ -586,7 +586,7 @@ describe('iOS', () => {
   it('a recovery registration never reads the pasteboard; the first launch does', async () => {
     let reads = 0;
     h.native.pasteboardHasUrl = async () => true;
-    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.dectog.com/spring?dtg_click=abc12345');
+    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.adto.app/spring?dtg_click=abc12345');
     await sdk.initialize(config);
     await h.settle();
     expect(reads).toBe(1);
@@ -605,7 +605,7 @@ describe('iOS', () => {
 
   it('a bare share link on the pasteboard is never sent', async () => {
     h.native.pasteboardHasUrl = async () => true;
-    h.native.readPasteboardUrl = async () => 'https://demo.dectog.com/spring';
+    h.native.readPasteboardUrl = async () => 'https://demo.adto.app/spring';
     await sdk.initialize(config);
     await h.settle();
     expect(h.bodies('/api/v1/app-installs')[0].clipboard_url).toBeUndefined();
@@ -623,16 +623,16 @@ describe('iOS', () => {
   it('the paste button sends a copied link as a paste_control claim', async () => {
     await sdk.initialize(config);
     await h.settle();
-    sdk.handlePastedUrl('https://demo.dectog.com/spring?dtg_click=abc12345');
-    sdk.handlePastedUrl('https://demo.dectog.com/spring'); // names no click: not sent
+    sdk.handlePastedUrl('https://demo.adto.app/spring?dtg_click=abc12345');
+    sdk.handlePastedUrl('https://demo.adto.app/spring'); // names no click: not sent
     await h.settle();
     const claims = h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
-    expect(claims).toEqual([{ claim_source: 'paste_control', clipboard_url: 'https://demo.dectog.com/spring?dtg_click=abc12345' }]);
+    expect(claims).toEqual([{ claim_source: 'paste_control', clipboard_url: 'https://demo.adto.app/spring?dtg_click=abc12345' }]);
   });
 
   describe('each pasteboard read keeps its own mark', () => {
-    const link = 'https://demo.dectog.com/spring?dtg_click=abc12345';
-    const other = 'https://demo.dectog.com/autumn?dtg_click=def67890';
+    const link = 'https://demo.adto.app/spring?dtg_click=abc12345';
+    const other = 'https://demo.adto.app/autumn?dtg_click=def67890';
     const verdict = (claim: string) => ({ body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) });
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     let count: number;
@@ -710,11 +710,11 @@ describe('without the native module (Expo Go, the web)', () => {
     setNativeModuleForTest(null);
     const { hasNativeModule } = require('../src/internal/native') as typeof import('../src/internal/native');
     expect(hasNativeModule()).toBe(false);
-    const { DectogSdk: Sdk } = require('../src/Dectog') as typeof import('../src/Dectog');
+    const { AdtoSdk: Sdk } = require('../src/Adto') as typeof import('../src/Adto');
     const lone = new Sdk({ fetch: h.fetch, environment: h.environment });
-    const clicks: DectogLinkClick[] = [];
+    const clicks: AdtoLinkClick[] = [];
     lone.onLinkClick((c) => clicks.push(c));
-    h.initialLink = 'https://demo.dectog.com/spring';
+    h.initialLink = 'https://demo.adto.app/spring';
     await lone.initialize(config);
     await h.settle();
     expect(h.paths).not.toContain('POST /api/v1/app-installs');

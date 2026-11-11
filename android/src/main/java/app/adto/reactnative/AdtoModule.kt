@@ -1,4 +1,4 @@
-package app.dectog.reactnative
+package app.adto.reactnative
 
 import android.content.Context
 import android.content.pm.PackageManager
@@ -6,8 +6,8 @@ import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
-import app.dectog.core.DectogDevice
-import app.dectog.core.Pasteboard
+import app.adto.core.AdtoDevice
+import app.adto.core.Pasteboard
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
@@ -21,8 +21,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * The `Dectog` Expo module (Android). Every device read lives in the
- * framework-free `app.dectog.core` package, copied byte for byte from the
+ * The `Adto` Expo module (Android). Every device read lives in the
+ * framework-free `app.adto.core` package, copied byte for byte from the
  * Flutter SDK (tool/sync_shared.sh); this class maps the module's functions
  * onto it and adds what the Flutter SDK takes from its own plugins (app and
  * device info, connectivity) and the SDK's state files. Every read resolves
@@ -31,31 +31,31 @@ import java.util.concurrent.Executors
  * The blocking reads (store referrers, Meta's provider, the WebView UA) run
  * on the SDK's own daemon pool; the clipboard on the main thread.
  */
-class DectogModule : Module() {
-  private val pool: ExecutorService by lazy { Executors.newCachedThreadPool(DectogDevice.DaemonThreadFactory()) }
+class AdtoModule : Module() {
+  private val pool: ExecutorService by lazy { Executors.newCachedThreadPool(AdtoDevice.DaemonThreadFactory()) }
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
   override fun definition() = ModuleDefinition {
-    Name("Dectog")
+    Name("Adto")
 
     OnDestroy { pool.shutdownNow() }
 
-    AsyncFunction("getDeviceId") { _: Boolean -> DectogDevice.deviceId(context) }
-    AsyncFunction("getCarrierInfo") { DectogDevice.carrierInfo(context) }
-    AsyncFunction("getWebViewUserAgent") { promise: Promise -> inBackground(promise) { DectogDevice.webViewUserAgent(context) } }
+    AsyncFunction("getDeviceId") { _: Boolean -> AdtoDevice.deviceId(context) }
+    AsyncFunction("getCarrierInfo") { AdtoDevice.carrierInfo(context) }
+    AsyncFunction("getWebViewUserAgent") { promise: Promise -> inBackground(promise) { AdtoDevice.webViewUserAgent(context) } }
     AsyncFunction("getMetaReferrer") { fbAppId: String, promise: Promise ->
-      inBackground(promise) { DectogDevice.metaReferrer(context, fbAppId) }
+      inBackground(promise) { AdtoDevice.metaReferrer(context, fbAppId) }
     }
     AsyncFunction("getInstallReferrers") { timeoutMs: Double, stores: List<String>, promise: Promise ->
       inBackground(promise, fallback = emptyMap<String, Any>()) {
-        DectogDevice.installReferrers(context, pool, timeoutMs.toLong(), stores)
+        AdtoDevice.installReferrers(context, pool, timeoutMs.toLong(), stores)
       }
     }
-    AsyncFunction("getPackageInstallInfo") { DectogDevice.packageInstallInfo(context) }
-    AsyncFunction("getLaunchInfo") { DectogDevice.launchInfo(appContext.currentActivity) }
-    AsyncFunction("getDomainVerification") { DectogDevice.domainVerification(context) }
+    AsyncFunction("getPackageInstallInfo") { AdtoDevice.packageInstallInfo(context) }
+    AsyncFunction("getLaunchInfo") { AdtoDevice.launchInfo(appContext.currentActivity) }
+    AsyncFunction("getDomainVerification") { AdtoDevice.domainVerification(context) }
 
     AsyncFunction("pasteboardHasUrl") { Pasteboard.hasUrl(context) }.runOnQueue(Queues.MAIN)
     AsyncFunction("readPasteboardUrl") { Pasteboard.readUrl(context) }.runOnQueue(Queues.MAIN)
@@ -89,7 +89,7 @@ class DectogModule : Module() {
     }
   }
 
-  // ---- state files: noBackupFilesDir/dectog, never in a backup ----
+  // ---- state files: noBackupFilesDir/adto, never in a backup ----
 
   private fun stateFile(name: String): File? {
     if (!STATE_NAME.matches(name)) return null
@@ -129,7 +129,7 @@ class DectogModule : Module() {
       "updateTime" to info.lastUpdateTime,
     )
     info.versionName?.let { out["version"] = it }
-    (DectogDevice.packageInstallInfo(context)?.get("installer") as? String)?.let { out["installerStore"] = it }
+    (AdtoDevice.packageInstallInfo(context)?.get("installer") as? String)?.let { out["installerStore"] = it }
     signingSha256(info)?.let { out["buildSignature"] = it }
     out
   } catch (_: Throwable) {
