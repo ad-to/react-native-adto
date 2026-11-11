@@ -48,5 +48,5 @@ reports produced only by automated scanners.
 
 ## Supported versions
 
-DecTog is pre-release and this SDK is not on npm yet. Fixes land on `main`. A supported-versions
+This SDK is not on npm yet. Fixes land on `main`. A supported-versions
 table arrives with the first published release.
