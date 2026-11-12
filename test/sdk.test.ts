@@ -27,14 +27,14 @@ describe('the first launch', () => {
     const installs = h.requests.filter((r) => r.path === '/api/v1/app-installs');
     expect(installs).toHaveLength(1);
     const r = installs[0];
-    expect(r.headers['x-dectog-sdk']).toBe(`react-native-adto/${SDK_VERSION}`);
+    expect(r.headers['x-adto-sdk']).toBe(`react-native-adto/${SDK_VERSION}`);
     expect(r.headers.authorization).toBe(`Bearer ${config.apiKey}`);
     // The signature verifies like the worker's verifySdkSignature.
-    const ts = r.headers['x-dectog-timestamp'];
+    const ts = r.headers['x-adto-timestamp'];
     const mac = createHmac('sha256', config.apiKey)
       .update(`${ts}.${createHash('sha256').update(r.body).digest('hex')}`)
       .digest('hex');
-    expect(r.headers['x-dectog-signature']).toBe(`v1=${mac}`);
+    expect(r.headers['x-adto-signature']).toBe(`v1=${mac}`);
     const body = JSON.parse(r.body);
     expect(body).toMatchObject({
       app_platform: 'react_native',
@@ -103,8 +103,8 @@ describe('the first launch', () => {
 });
 
 describe('links that open the app', () => {
-  it('a tapped link is reported as a click and an open, with its dec_* and utm_* values only', async () => {
-    h.initialLink = 'https://demo.adto.app/spring?dec_campaign=chat&utm_source=mail&email=ana%40example.com#top';
+  it('a tapped link is reported as a click and an open, with its adto_* and utm_* values only', async () => {
+    h.initialLink = 'https://demo.adto.app/spring?adto_campaign=chat&utm_source=mail&email=ana%40example.com#top';
     const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
@@ -116,7 +116,7 @@ describe('links that open the app', () => {
       slug: 'spring',
       is_mobile_app: true,
       platform: 'android',
-      link_params: { dec_campaign: 'chat' },
+      link_params: { adto_campaign: 'chat' },
       utm_source: 'mail',
     });
     expect(click.body).not.toContain('email');
@@ -163,11 +163,11 @@ describe('links that open the app', () => {
     expect(h.requests.some((r) => r.body.includes('secret'))).toBe(false);
   });
 
-  it('a custom-scheme link is named by dtg_l; an app route is not a link', async () => {
+  it('a custom-scheme link is named by adto_l; an app route is not a link', async () => {
     const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
-    h.open('istoria://products/42?dtg_click=abc12345&dtg_l=demo/welcome');
+    h.open('istoria://products/42?adto_click=abc12345&adto_l=demo/welcome');
     await h.settle();
     expect(clicks[0]).toMatchObject({ slug: 'welcome', username: 'demo' });
     expect(JSON.parse(h.requests.find((r) => r.path === '/api/v1/clicks')!.body).click_id).toBe('abc12345');
@@ -267,8 +267,8 @@ describe('events', () => {
     });
   });
 
-  it('a link with a malformed dtg_click opens the app without it, and later events still go', async () => {
-    h.initialLink = 'https://demo.adto.app/spring?dtg_click=bad';
+  it('a link with a malformed adto_click opens the app without it, and later events still go', async () => {
+    h.initialLink = 'https://demo.adto.app/spring?adto_click=bad';
     await sdk.initialize(config);
     await h.settle();
     await sdk.trackEvent('checkout');
@@ -384,7 +384,7 @@ describe('settings, diagnostics and identity', () => {
     expect(cfg).toBeLessThan(h.paths.indexOf('POST /api/v1/app-installs'));
     expect(h.requests[cfg].query.get('package')).toBe('app.adto.harness');
     const report = await sdk.diagnostics();
-    expect(report.serverConfig?.linkHosts).toEqual(['go.acme.app', 'acme.dectog.com']); // as in the server's fixture
+    expect(report.serverConfig?.linkHosts).toEqual(['go.acme.app', 'acme.adto.app']); // as in the server's fixture
   });
 
   it('diagnostics warns about a key from the other environment', async () => {
@@ -397,7 +397,7 @@ describe('settings, diagnostics and identity', () => {
 
   it('Android: a link host App Links did not verify', async () => {
     h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
-    h.native.getDomainVerification = async () => ({ 'acme.dectog.com': 'verified' }); // the fixture's host
+    h.native.getDomainVerification = async () => ({ 'acme.adto.app': 'verified' }); // the fixture's host
     await sdk.initialize(config);
     const report = await sdk.diagnostics();
     expect(report.warnings).toEqual([
@@ -541,7 +541,7 @@ describe('iOS', () => {
     let changeCount = 7;
     let cleared = 0;
     h.native.pasteboardHasUrl = async () => true;
-    h.native.readPasteboardUrl = async () => 'https://demo.adto.app/spring?dtg_click=abc12345';
+    h.native.readPasteboardUrl = async () => 'https://demo.adto.app/spring?adto_click=abc12345';
     h.native.pasteboardChangeCount = async () => changeCount;
     h.native.clearPasteboard = async () => (cleared++, true);
     h.responses['/api/v1/app-installs'] = {
@@ -550,7 +550,7 @@ describe('iOS', () => {
     await sdk.initialize(config);
     await h.settle();
     const body = h.bodies('/api/v1/app-installs')[0];
-    expect(body).toMatchObject({ clipboard_url: 'https://demo.adto.app/spring?dtg_click=abc12345', os: 'ios', install_state: 'install' });
+    expect(body).toMatchObject({ clipboard_url: 'https://demo.adto.app/spring?adto_click=abc12345', os: 'ios', install_state: 'install' });
     expect(body.referrer_status).toBe('not_android');
     expect(cleared).toBe(1);
     void changeCount;
@@ -586,7 +586,7 @@ describe('iOS', () => {
   it('a recovery registration never reads the pasteboard; the first launch does', async () => {
     let reads = 0;
     h.native.pasteboardHasUrl = async () => true;
-    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.adto.app/spring?dtg_click=abc12345');
+    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.adto.app/spring?adto_click=abc12345');
     await sdk.initialize(config);
     await h.settle();
     expect(reads).toBe(1);
@@ -623,16 +623,16 @@ describe('iOS', () => {
   it('the paste button sends a copied link as a paste_control claim', async () => {
     await sdk.initialize(config);
     await h.settle();
-    sdk.handlePastedUrl('https://demo.adto.app/spring?dtg_click=abc12345');
+    sdk.handlePastedUrl('https://demo.adto.app/spring?adto_click=abc12345');
     sdk.handlePastedUrl('https://demo.adto.app/spring'); // names no click: not sent
     await h.settle();
     const claims = h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
-    expect(claims).toEqual([{ claim_source: 'paste_control', clipboard_url: 'https://demo.adto.app/spring?dtg_click=abc12345' }]);
+    expect(claims).toEqual([{ claim_source: 'paste_control', clipboard_url: 'https://demo.adto.app/spring?adto_click=abc12345' }]);
   });
 
   describe('each pasteboard read keeps its own mark', () => {
-    const link = 'https://demo.adto.app/spring?dtg_click=abc12345';
-    const other = 'https://demo.adto.app/autumn?dtg_click=def67890';
+    const link = 'https://demo.adto.app/spring?adto_click=abc12345';
+    const other = 'https://demo.adto.app/autumn?adto_click=def67890';
     const verdict = (claim: string) => ({ body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) });
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
     let count: number;

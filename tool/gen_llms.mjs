@@ -31,7 +31,7 @@ Adto.onAppInstalled((verdict) => {
   const route = verdict.deepLink ?? verdict.routing?.deepLink;
   if (route) router.push('/' + route);
 });
-await Adto.initialize({ apiKey: 'dtg_pub_…' }); // an SDK key, never the account key
+await Adto.initialize({ apiKey: 'adto_pub_…' }); // an SDK key, never the account key
 \`\`\`
 
 Expo: add \`["react-native-adto", { "username": "<your username>", "scheme": "<app scheme>" }]\` to

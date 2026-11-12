@@ -17,7 +17,7 @@ export type AdtoAppInstallLink = {
   metadata: Json | null;
   /** The customer who referred this install: the id passed to `createReferralLink` for a referral
    *  link (read from the link, so nothing in the tapped URL can change it), else the tap's
-   *  `dec_referrer` URL parameter, else null. Use it for screens such as "Invited by …"; grant
+   *  `adto_referrer` URL parameter, else null. Use it for screens such as "Invited by …"; grant
    *  rewards from the `referral.converted` webhook. */
   referrerCustomerId: string | null;
 };
@@ -122,7 +122,7 @@ export type AdtoAppInstallResponse = {
   /** The permanent link's metadata. */
   customParameters: Json | null;
   clickParams: AdtoClickParams | null;
-  /** The route to open: `dec_deeplink`, else the link's deep-link path. */
+  /** The route to open: `adto_deeplink`, else the link's deep-link path. */
   deepLink: string | null;
   /** 'guaranteed' | 'high' | 'medium' | 'low' */
   matchConfidence: string | null;

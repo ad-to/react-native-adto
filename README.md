@@ -6,7 +6,7 @@
 
 # react-native-adto
 
-*Deep links, deferred deep links and install attribution for React Native and Expo, on your own AdTo server or the hosted one*
+*Deep links, deferred deep links and install attribution for React Native and Expo apps*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 ![Expo SDK 57](https://img.shields.io/badge/Expo-SDK%2057-000020?style=flat-square&logo=expo&logoColor=white)
@@ -21,8 +21,7 @@
 
 The React Native and Expo SDK for [AdTo](https://adto.app): links that open your app when it
 is installed and the store when it is not, deferred deep links that survive the install, install
-attribution you can audit, and post-install events, against your own AdTo server or the hosted
-one.
+attribution you can audit, and post-install events.
 
 It speaks the same contract as the Flutter SDK, [`flutter_adto`](https://github.com/ad-to/flutter_adto),
 and is held to the same golden fixtures: the server's wire responses and the link-URL cases every
@@ -39,8 +38,8 @@ Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source
 - iOS 16.4+, Android 7+ (API 24).
 - A development build: the SDK has native code. In Expo Go it delivers links but registers no
   install and keeps nothing between launches, and says so in debug logs.
-- An AdTo account and an **SDK key** (`dtg_pub_…`, dashboard Settings → SDK keys). Never ship the
-  account key (`dtg_…`): it can delete links.
+- An AdTo account and an **SDK key** (`adto_pub_…`, dashboard Settings → SDK keys). Never ship the
+  account key (`adto_…`): it can delete links.
 
 ## Install
 
@@ -65,7 +64,7 @@ them when `expo prebuild` generates the native projects. In `app.json`:
 | Option | Meaning |
 |---|---|
 | `username` | Your AdTo username: links are `https://<username>.<rootDomain>/<slug>`. |
-| `rootDomain` | The link root, default `adto.app`. An account on the old DecTog service: `dectog.com`. |
+| `rootDomain` | The link root, default `adto.app`. |
 | `linkDomains` | Custom link domains the account serves links on, e.g. `["go.acme.com"]`. |
 | `scheme` | The app's URL scheme, as on the dashboard's Apps page. |
 | `testEnvironment` | Also `t-<username>.<rootDomain>`, the test environment's host. |
@@ -102,7 +101,7 @@ import Adto from 'react-native-adto';
 
 // Subscribe first: the link that opened the app arrives during initialize.
 Adto.onLinkClick((click) => {
-  // Route on dec_deeplink, else on the link's own deep-link path.
+  // Route on adto_deeplink, else on the link's own deep-link path.
   const route = click.clickParams?.deepLink ?? click.linkResolution?.iosDeepLinkPath;
   if (route) router.push(`/${route}`);
 });
@@ -113,7 +112,7 @@ Adto.onAppInstalled((verdict) => {
   if (route) router.push(`/${route}`);
 });
 
-await Adto.initialize({ apiKey: 'dtg_pub_…' });
+await Adto.initialize({ apiKey: 'adto_pub_…' });
 ```
 
 `initialize` registers the install once per install (retried on later launches with the same

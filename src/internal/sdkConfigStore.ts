@@ -1,7 +1,7 @@
 import { type AdtoSdkConfig, parseSdkConfig, sdkConfigToJson } from '../models/sdkConfig';
 import type { StateFiles } from './storage';
 
-const FILE = '.dectog_sdk_config.json';
+const FILE = '.adto_sdk_config.json';
 
 /** The server's SDK settings, cached with the time they were fetched,
  *  so a launch without network still uses the last known values. */

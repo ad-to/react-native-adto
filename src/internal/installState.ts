@@ -4,7 +4,7 @@ import { uuidV4 } from './uuid';
 
 /**
  * Install sentinel v2 — the SDK's record of the first-launch registration,
- * the same file and fields as every AdTo SDK (`.dectog_install.json`):
+ * the same file and fields as every AdTo SDK (`.adto_install.json`):
  *
  *  - `install_attempt_id`: the idempotency key sent with every attempt, so a
  *    launch that died after the server wrote the row gets the stored verdict
@@ -47,7 +47,7 @@ export type InstallDecision =
   | { kind: 'abandoned'; state: InstallState };
 
 const VERSION = 2;
-export const INSTALL_FILE = '.dectog_install.json';
+export const INSTALL_FILE = '.adto_install.json';
 /** How long a `pending` claim suppresses a re-POST. */
 export const PENDING_CLAIM_TTL_MS = 5 * 60_000;
 /** Cross-launch cap on install POST attempts. */

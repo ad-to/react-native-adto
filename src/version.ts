@@ -1,4 +1,4 @@
-/** The SDK's version; sent as `x-dectog-sdk: react-native-adto/<version>`.
+/** The SDK's version; sent as `x-adto-sdk: react-native-adto/<version>`.
  *  Kept equal to package.json's by test/publicApi.test.ts. */
 export const SDK_VERSION = '1.0.0';
 export const SDK_NAME = 'react-native-adto';

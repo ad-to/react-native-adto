@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, SafeAreaView, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Adto, { AdtoPasteButton, type AdtoAppInstallResponse, type AdtoLinkClick } from 'react-native-adto';
 
-// An SDK key (dtg_pub_…) from the dashboard, Settings → SDK keys; never the account key.
+// An SDK key (adto_pub_…) from the dashboard, Settings → SDK keys; never the account key.
 const apiKey = process.env.EXPO_PUBLIC_ADTO_API_KEY ?? '';
 const baseUrl = process.env.EXPO_PUBLIC_ADTO_BASE_URL || undefined;
 const linkRootDomain = process.env.EXPO_PUBLIC_ADTO_LINK_ROOT_DOMAIN || undefined;
@@ -20,13 +20,13 @@ export default function App() {
 
   useEffect(() => {
     if (!apiKey) {
-      setStatus('Set EXPO_PUBLIC_ADTO_API_KEY to an SDK key (dtg_pub_…) and restart.');
+      setStatus('Set EXPO_PUBLIC_ADTO_API_KEY to an SDK key (adto_pub_…) and restart.');
       return;
     }
     // Subscribe before initialize: the link that opened the app arrives during it.
     const clicks = Adto.onLinkClick((click) => {
       setLastClick(click);
-      // Route on the link: dec_deeplink first, then the link's own deep-link path.
+      // Route on the link: adto_deeplink first, then the link's own deep-link path.
       const route = click.clickParams?.deepLink ?? click.linkResolution?.iosDeepLinkPath ?? null;
       note(`opened by /${click.slug}${route ? ` → ${route}` : ''}`);
       if (route?.startsWith('products/')) setScreen('product');
