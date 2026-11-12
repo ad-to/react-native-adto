@@ -51,7 +51,7 @@ type AdtoConfig = {
 | Member | Default | Meaning |
 |---|---|---|
 | `apiKey` | required | An SDK key (`adto_pub_…`, dashboard Settings → SDK keys). Never ship the account key (`adto_…`): it can delete links. |
-| `baseUrl` | `https://app.adto.app` | The API base. |
+| `baseUrl` | `https://api.adto.app` | The API base. |
 | `linkRootDomain` | `adto.app` without `baseUrl`, else the `baseUrl` host | The root tenant link hosts hang off: `{username}.<root>/{slug}`. |
 | `linkDomains` | `[]` | The account's custom link domains (`go.yourbrand.com`). The SDK also learns the active one from the server. |
 | `enableDebugLogging` | `false` | Log what the SDK does with `console.log`. |
@@ -234,7 +234,7 @@ Accepted (base URL and link root as in each case):
 - `http://localhost:8787/r/demo/e2e` → `demo/e2e` (path form on the backend host)
 - `https://links.example.com/r/acme/x` → `acme/x` (path form on a production host)
 - `https://demo.adto.app/welcome` → `demo/welcome` (split deployment: tenant link on the link root)
-- `https://app.adto.app/r/demo/welcome` → `demo/welcome` (split deployment: path form on the API host)
+- `https://api.adto.app/r/demo/welcome` → `demo/welcome` (split deployment: path form on the API host)
 - `https://localhost:3000?user=demo/welcome` → `demo/welcome` (development query form)
 - `adto://demo/welcome` → `demo/welcome` (development scheme needs no tag)
 - `istoria://products/42?color=black&adto_click=abc123&adto_l=demo/welcome` → `demo/welcome` (a deep-link path is the app route; adto_l names the link)
@@ -251,7 +251,7 @@ Rejected:
 - `https://example.com/demo/welcome` (an unrelated domain)
 - `https://links.example.com/api/v1` (a two-segment API path is not a link)
 - `http://localhost:8787/api/v1` (a two-segment API path on localhost is not a link)
-- `https://app.adto.app/welcome` (split deployment: the API host itself is not a tenant)
+- `https://api.adto.app/welcome` (split deployment: the API host itself is not a tenant)
 - `https://a.b.adto.app/welcome` (split deployment: a second-level host is rejected)
 - `https://demo.example.com/welcome` (split deployment: another root is rejected)
 - `https://localhost:3000/demo/welcome` (localhost without ?user)
@@ -265,4 +265,4 @@ Rejected:
 - `istoria://x?adto_l=/welcome` (a tag without a username)
 - `https://go.brand.app/` (a custom link domain without a slug)
 - `https://go.other.app/sale` (a domain the app did not list)
-- `https://app.adto.app/pricing` (the API host in the list is not a custom domain)
+- `https://api.adto.app/pricing` (the API host in the list is not a custom domain)

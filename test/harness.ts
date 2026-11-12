@@ -148,6 +148,6 @@ export class Harness {
 
 export const config = {
   apiKey: 'adto_pub_0123456789abcdef0123456789abcdef',
-  baseUrl: 'https://app.adto.app',
+  baseUrl: 'https://api.adto.app',
   linkRootDomain: 'adto.app',
 };

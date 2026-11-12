@@ -34,8 +34,7 @@ export type AdtoConfig = {
    *  changing links needs a key with links:write. Never ship the account
    *  key (`adto_…`): it can delete links. */
   apiKey: string;
-  /** The API base URL; default https://app.adto.app. An account on the old
-   *  AdTo service sets https://app.adto.app. */
+  /** The API base URL; default https://api.adto.app. */
   baseUrl?: string;
   /** The root tenant link hosts hang off (`{username}.<root>/{slug}`).
    *  Defaults to `adto.app` without `baseUrl`, else to its host. */
@@ -79,7 +78,7 @@ export type AdtoConfig = {
   environment?: AdtoEnvironment;
 };
 
-export const DEFAULT_BASE_URL = 'https://app.adto.app';
+export const DEFAULT_BASE_URL = 'https://api.adto.app';
 export const DEFAULT_LINK_ROOT_DOMAIN = 'adto.app';
 
 /** The resolved configuration the SDK works with. */
