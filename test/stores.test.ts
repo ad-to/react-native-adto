@@ -93,7 +93,7 @@ describe('the SDK state', () => {
   it('a saved open with a malformed click id reads back without it', async () => {
     const files = memoryFiles();
     await files.write(
-      '.dectog_sdk_state.json',
+      '.adto_sdk_state.json',
       JSON.stringify({ last_open: { slug: 'spring', click_id: 'bad', opened_at: '2026-10-16T10:00:00.000Z' } }),
     );
     const store = new SdkStateStore(files);
@@ -141,7 +141,7 @@ describe('the event queue', () => {
     await q.enqueue(ev('a'));
     await q.enqueue({ ...ev('b'), client_event_id: 'mine-0001' });
     const lines = files.files
-      .get('.dectog_event_queue.jsonl')!
+      .get('.adto_event_queue.jsonl')!
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l));

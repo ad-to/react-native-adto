@@ -5,13 +5,13 @@ import { type Json, nonEmpty } from './json';
 import type { AdtoLinkResolution } from './links';
 
 /**
- * The `dec_*` values of a click: per-share overrides on an AdTo link
- * (`?dec_campaign=spring&dec_deeplink=products/42`). After a deferred install
+ * The `adto_*` values of a click: per-share overrides on an AdTo link
+ * (`?adto_campaign=spring&adto_deeplink=products/42`). After a deferred install
  * the server returns them on the verdict; on a warm open they are read from
  * the opened URL.
  */
 export type AdtoClickParams = {
-  /** `dec_deeplink`: the in-app route (`products/42`). On a warm open, the
+  /** `adto_deeplink`: the in-app route (`products/42`). On a warm open, the
    *  raw value as it appeared in the URL. */
   deepLink: string | null;
   label: string | null;
@@ -37,10 +37,10 @@ export function clickParamsToJson(p: AdtoClickParams): Json {
   return { deep_link: p.deepLink, label: p.label, campaign: p.campaign, adgroup: p.adgroup, creative: p.creative, tracker: p.tracker };
 }
 
-/** The `dec_*` values of an opened URL; null when it has none. */
+/** The `adto_*` values of an opened URL; null when it has none. */
 export function clickParamsFromUri(uri: ParsedUri): AdtoClickParams | null {
   const q = (key: string): string | null => {
-    const v = uri.queryParameters[`dec_${key}`]?.trim();
+    const v = uri.queryParameters[`adto_${key}`]?.trim();
     return v ? v : null;
   };
   const p: AdtoClickParams = {
@@ -67,7 +67,7 @@ export type AdtoLinkClick = {
   linkResolution: AdtoLinkResolution | null;
   /** Tapped inside the app and passed to `handleUrl`. */
   inApp: boolean;
-  /** The `dec_*` values of `originalUrl`, or null. */
+  /** The `adto_*` values of `originalUrl`, or null. */
   clickParams: AdtoClickParams | null;
   /** Every query parameter of `originalUrl` (the app reads its own keys here). */
   queryParameters: Readonly<Record<string, string>>;

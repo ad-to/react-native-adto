@@ -17,7 +17,7 @@ Adto.onAppInstalled((verdict) => {
   const route = verdict.deepLink ?? verdict.routing?.deepLink;
   if (route) router.push('/' + route);
 });
-await Adto.initialize({ apiKey: 'dtg_pub_…' }); // an SDK key, never the account key
+await Adto.initialize({ apiKey: 'adto_pub_…' }); // an SDK key, never the account key
 ```
 
 Expo: add `["react-native-adto", { "username": "<your username>", "scheme": "<app scheme>" }]` to
@@ -50,8 +50,8 @@ type AdtoConfig = {
 
 | Member | Default | Meaning |
 |---|---|---|
-| `apiKey` | required | An SDK key (`dtg_pub_…`, dashboard Settings → SDK keys). Never ship the account key (`dtg_…`): it can delete links. |
-| `baseUrl` | `https://app.adto.app` | The API base. An account on the old DecTog service sets `https://app.dectog.com` (and `linkRootDomain: 'dectog.com'`). |
+| `apiKey` | required | An SDK key (`adto_pub_…`, dashboard Settings → SDK keys). Never ship the account key (`adto_…`): it can delete links. |
+| `baseUrl` | `https://app.adto.app` | The API base. |
 | `linkRootDomain` | `adto.app` without `baseUrl`, else the `baseUrl` host | The root tenant link hosts hang off: `{username}.<root>/{slug}`. |
 | `linkDomains` | `[]` | The account's custom link domains (`go.yourbrand.com`). The SDK also learns the active one from the server. |
 | `enableDebugLogging` | `false` | Log what the SDK does with `console.log`. |
@@ -100,7 +100,7 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 
 `type AdtoSubscription = { remove(): void }`
 
-Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/{username}/{slug}`, a custom link domain `https://{domain}/{slug}`, any custom-scheme URL carrying `dtg_l={username}/{slug}` (the host and path are then the app's own route), and, for development, `dectog://{username}/{slug}` and `https://localhost:3000?user={username}/{slug}`. OAuth and social-login callbacks (`fb<id>://`, `com.googleusercontent.apps.…`, anything carrying `access_token` or `id_token`) are never reported or emitted.
+Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/{username}/{slug}`, a custom link domain `https://{domain}/{slug}`, any custom-scheme URL carrying `adto_l={username}/{slug}` (the host and path are then the app's own route), and, for development, `adto://{username}/{slug}` and `https://localhost:3000?user={username}/{slug}`. OAuth and social-login callbacks (`fb<id>://`, `com.googleusercontent.apps.…`, anything carrying `access_token` or `id_token`) are never reported or emitted.
 
 ## Link management
 
@@ -160,10 +160,10 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `error` | `AdtoError \| null` | Why it could not be processed. |
 | `linkResolution` | `AdtoLinkResolution \| null` | The link as the server describes it, when it resolved. |
 | `inApp` | `boolean` | Passed to `handleUrl`. |
-| `clickParams` | `AdtoClickParams \| null` | The `dec_*` values of `originalUrl`. |
-| `queryParameters` | `Record<string, string>` | Every query parameter of `originalUrl`, for the app's own keys. Only `dec_*` values survive a deferred install. |
+| `clickParams` | `AdtoClickParams \| null` | The `adto_*` values of `originalUrl`. |
+| `queryParameters` | `Record<string, string>` | Every query parameter of `originalUrl`, for the app's own keys. Only `adto_*` values survive a deferred install. |
 
-`AdtoClickParams`: `deepLink` (`dec_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`.
+`AdtoClickParams`: `deepLink` (`adto_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`.
 
 `isResolved(click)`: whether the click resolved with no error.
 
@@ -183,7 +183,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `clickedAt` | `Date \| null` | When the credited link was tapped. |
 | `link` | `AdtoAppInstallLink \| null` | `slug`, `target`, `url`, `createdAt`, `metadata` of a credited permanent link, and `referrerCustomerId`: the customer whose referral link brought the install, else null (set by the server from the link, never from the tapped URL). |
 | `customParameters` | `object \| null` | The permanent link's metadata. |
-| `clickParams` | `AdtoClickParams \| null` | The credited click's `dec_*` values. |
+| `clickParams` | `AdtoClickParams \| null` | The credited click's `adto_*` values. |
 | `deepLink` | `string \| null` | The route to open. |
 | `routing` | `AdtoDeferredRoute \| null` | A medium-confidence candidate to route to without credit: `username`, `slug`, `deepLink`, `clickParams`, `confidence`, `clickedAt`. |
 | `fraudFlags` | `string[]` | Fraud rules the install tripped. |
@@ -223,46 +223,46 @@ type AdtoPasteButtonProps = {
 
 ## Package version
 
-`SDK_VERSION` is the package version. Every signed call sends `x-dectog-sdk: react-native-adto/<version>`, which the server stores on installs, events and clicks.
+`SDK_VERSION` is the package version. Every signed call sends `x-adto-sdk: react-native-adto/<version>`, which the server stores on installs, events and clicks.
 
 ## Link URLs, as the SDK reads them
 
 Accepted (base URL and link root as in each case):
 
-- `https://demo.dectog.com/welcome` → `demo/welcome` (hosted subdomain link)
-- `https://acme.links.example.com/launch` → `acme/launch` (self-hosted subdomain link)
+- `https://demo.adto.app/welcome` → `demo/welcome` (hosted subdomain link)
+- `https://acme.links.example.com/launch` → `acme/launch` (subdomain link on a custom API host)
 - `http://localhost:8787/r/demo/e2e` → `demo/e2e` (path form on the backend host)
 - `https://links.example.com/r/acme/x` → `acme/x` (path form on a production host)
-- `https://demo.dectog.com/welcome` → `demo/welcome` (split deployment: tenant link on the link root)
-- `https://app.dectog.com/r/demo/welcome` → `demo/welcome` (split deployment: path form on the API host)
+- `https://demo.adto.app/welcome` → `demo/welcome` (split deployment: tenant link on the link root)
+- `https://app.adto.app/r/demo/welcome` → `demo/welcome` (split deployment: path form on the API host)
 - `https://localhost:3000?user=demo/welcome` → `demo/welcome` (development query form)
-- `dectog://demo/welcome` → `demo/welcome` (development scheme needs no tag)
-- `istoria://products/42?color=black&dtg_click=abc123&dtg_l=demo/welcome` → `demo/welcome` (a deep-link path is the app route; dtg_l names the link)
-- `istoria://demo/welcome?dtg_l=demo/welcome` → `demo/welcome` (the no-path scheme form carries the tag too)
-- `istoria://feed?dtg_l=demo%2Fwelcome` → `demo/welcome` (an encoded slash in the tag)
-- `https://demo.dectog.com/welcome/products/42` → `demo/welcome` (a trailing path after the slug on a subdomain link)
+- `adto://demo/welcome` → `demo/welcome` (development scheme needs no tag)
+- `istoria://products/42?color=black&adto_click=abc123&adto_l=demo/welcome` → `demo/welcome` (a deep-link path is the app route; adto_l names the link)
+- `istoria://demo/welcome?adto_l=demo/welcome` → `demo/welcome` (the no-path scheme form carries the tag too)
+- `istoria://feed?adto_l=demo%2Fwelcome` → `demo/welcome` (an encoded slash in the tag)
+- `https://demo.adto.app/welcome/products/42` → `demo/welcome` (a trailing path after the slug on a subdomain link)
 - `https://go.brand.app/sale?utm_source=x` → `demo/sale` (a custom link domain)
 - `https://go.brand.app/sale` → `(the account)/sale` (a custom link domain before the account is known: the username is filled in later)
 - `https://go.brand.app/r/demo/sale` → `demo/sale` (the path form on a custom link domain)
 
 Rejected:
 
-- `https://demo.dectog.com` (subdomain without a slug)
+- `https://demo.adto.app` (subdomain without a slug)
 - `https://example.com/demo/welcome` (an unrelated domain)
 - `https://links.example.com/api/v1` (a two-segment API path is not a link)
 - `http://localhost:8787/api/v1` (a two-segment API path on localhost is not a link)
-- `https://app.dectog.com/welcome` (split deployment: the API host itself is not a tenant)
-- `https://a.b.dectog.com/welcome` (split deployment: a second-level host is rejected)
+- `https://app.adto.app/welcome` (split deployment: the API host itself is not a tenant)
+- `https://a.b.adto.app/welcome` (split deployment: a second-level host is rejected)
 - `https://demo.example.com/welcome` (split deployment: another root is rejected)
 - `https://localhost:3000/demo/welcome` (localhost without ?user)
 - `https://localhost:3000?user=demo` (?user without a slug)
 - `https://localhost:3000?user=a/b/c` (?user with too many parts)
-- `dectog://demo` (development scheme without a slug)
+- `adto://demo` (development scheme without a slug)
 - `istoria://products/42` (an app route without the tag is not a link)
 - `istoria://demo/welcome` (an untagged username/slug shape on an app scheme is not a link)
-- `istoria://x?dtg_l=demo` (a tag without a slug)
-- `istoria://x?dtg_l=demo/wel%20come` (a tag with a space in the slug)
-- `istoria://x?dtg_l=/welcome` (a tag without a username)
+- `istoria://x?adto_l=demo` (a tag without a slug)
+- `istoria://x?adto_l=demo/wel%20come` (a tag with a space in the slug)
+- `istoria://x?adto_l=/welcome` (a tag without a username)
 - `https://go.brand.app/` (a custom link domain without a slug)
 - `https://go.other.app/sale` (a domain the app did not list)
-- `https://app.dectog.com/pricing` (the API host in the list is not a custom domain)
+- `https://app.adto.app/pricing` (the API host in the list is not a custom domain)

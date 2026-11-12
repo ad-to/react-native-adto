@@ -50,23 +50,23 @@ describe('HMAC-SHA256 (RFC 4231)', () => {
 });
 
 describe('the request signature', () => {
-  const key = 'dtg_pub_0123456789abcdef0123456789abcdef';
+  const key = 'adto_pub_0123456789abcdef0123456789abcdef';
 
   it('is v1 = HMAC(apiKey, "<ts>.<sha256hex(body)>") with the timestamp in whole seconds', () => {
     const body = '{"slug":"spring"}';
     const headers = sdkSignatureHeaders(key, body, 1_792_040_812_219);
-    expect(headers['x-dectog-timestamp']).toBe('1792040812');
+    expect(headers['x-adto-timestamp']).toBe('1792040812');
     const bodyHash = createHash('sha256').update(body).digest('hex');
     const mac = createHmac('sha256', key).update(`1792040812.${bodyHash}`).digest('hex');
-    expect(headers['x-dectog-signature']).toBe(`v1=${mac}`);
+    expect(headers['x-adto-signature']).toBe(`v1=${mac}`);
   });
 
   it('signs the empty string for a GET, and the key is the MAC key', () => {
     const empty = createHash('sha256').update('').digest('hex');
     const a = sdkSignatureHeaders(key, '', 1_000_000);
-    expect(a['x-dectog-signature']).toBe(`v1=${createHmac('sha256', key).update(`1000.${empty}`).digest('hex')}`);
-    expect(sdkSignatureHeaders('dtg_pub_ffffffffffffffffffffffffffffffff', '', 1_000_000)['x-dectog-signature']).not.toBe(
-      a['x-dectog-signature'],
+    expect(a['x-adto-signature']).toBe(`v1=${createHmac('sha256', key).update(`1000.${empty}`).digest('hex')}`);
+    expect(sdkSignatureHeaders('adto_pub_ffffffffffffffffffffffffffffffff', '', 1_000_000)['x-adto-signature']).not.toBe(
+      a['x-adto-signature'],
     );
   });
 });

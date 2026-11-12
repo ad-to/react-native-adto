@@ -57,7 +57,7 @@ describe('the plugin options', () => {
     [{ username: 'acme', scheme: 'https' }, '"scheme" must be a URL scheme'],
     [{ username: 'acme', scheme: '1app' }, '"scheme" must be a URL scheme'],
     [{ username: 'acme', testEnvironment: 'yes' }, '"testEnvironment" must be true or false'],
-    [{ username: 'acme', apiKey: 'dtg_pub_x' }, 'unknown option "apiKey"'],
+    [{ username: 'acme', apiKey: 'adto_pub_x' }, 'unknown option "apiKey"'],
   ])('refuse %j', (props, message) => {
     expect(() => resolveProps(props)).toThrow(message);
   });

@@ -93,7 +93,7 @@ class AdtoModule : Module() {
 
   private fun stateFile(name: String): File? {
     if (!STATE_NAME.matches(name)) return null
-    val dir = File(context.noBackupFilesDir, "dectog")
+    val dir = File(context.noBackupFilesDir, "adto")
     if (!dir.exists()) dir.mkdirs()
     return File(dir, name)
   }
@@ -190,7 +190,7 @@ class AdtoModule : Module() {
   }
 
   private companion object {
-    /** The SDK's own files only: `.dectog_<name>.json` / `.jsonl`. */
-    val STATE_NAME = Regex("^\\.dectog_[a-z_]+\\.jsonl?$")
+    /** The SDK's own files only: `.adto_<name>.json` / `.jsonl`. */
+    val STATE_NAME = Regex("^\\.adto_[a-z_]+\\.jsonl?$")
   }
 }

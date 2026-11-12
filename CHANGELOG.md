@@ -7,14 +7,13 @@ All notable changes to react-native-adto are documented here. The format follows
 ## [1.0.0] - unreleased
 
 First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
-deep-link and install-attribution service (developed as react-native-dectog, never published
-under that name): the same contract as `flutter_adto`, held to the
+deep-link and install-attribution service: the same contract as `flutter_adto`, held to the
 same golden fixtures, with the Flutter SDK's native readers shared as source.
 
 - **Opens**: `onLinkClick` and `getInitialLink()` for universal links, App Links, custom schemes
-  (named by `dtg_l`) and custom link domains; the cold-start link once per process, relaunches from
+  (named by `adto_l`) and custom link domains; the cold-start link once per process, relaunches from
   the Android recents screen ignored, OAuth and social-login callbacks never reported or emitted.
-  `handleUrl` for links tapped inside the app. A link open reports the URL's `dec_*` and `utm_*`
+  `handleUrl` for links tapped inside the app. A link open reports the URL's `adto_*` and `utm_*`
   values only.
 - **Deferred install attribution**: one idempotent registration per install (persisted attempt
   id, bounded retries with `Retry-After`, a backup-excluded sentinel checked against the package's

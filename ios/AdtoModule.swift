@@ -73,7 +73,7 @@ public class AdtoModule: Module {
 
   // MARK: - State files: Application Support/adto, excluded from backup
 
-  private static let stateName = try! NSRegularExpression(pattern: "^\\.dectog_[a-z_]+\\.jsonl?$")
+  private static let stateName = try! NSRegularExpression(pattern: "^\\.adto_[a-z_]+\\.jsonl?$")
   private static var stateDirectory: URL?
 
   private static func stateURL(_ name: String) -> URL? {
@@ -81,7 +81,7 @@ public class AdtoModule: Module {
     guard stateName.firstMatch(in: name, range: range) != nil else { return nil }
     if stateDirectory == nil {
       guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-      let dir = base.appendingPathComponent("dectog", isDirectory: true)
+      let dir = base.appendingPathComponent("adto", isDirectory: true)
       // Creates the directory and marks it NSURLIsExcludedFromBackupKey.
       _ = AdtoDevice.excludeFromBackup(dir.path)
       stateDirectory = dir

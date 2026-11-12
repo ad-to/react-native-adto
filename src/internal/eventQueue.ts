@@ -14,7 +14,7 @@ export type EventSendOutcome =
 export type QueuedEvent = Record<string, unknown>;
 export type EventBatchSender = (batch: QueuedEvent[]) => Promise<EventSendOutcome>;
 
-const FILE = '.dectog_event_queue.jsonl';
+const FILE = '.adto_event_queue.jsonl';
 const FLUSH_THRESHOLD = 20;
 const FLUSH_INTERVAL_MS = 30_000;
 const MAX_QUEUE = 1000;

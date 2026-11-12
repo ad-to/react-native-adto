@@ -1,6 +1,6 @@
 /**
  * What the SDK may do with the pasteboard. Only a link that names a
- * click (`dtg_click`) or a link (`dtg_l`) is sent; a bare share link the
+ * click (`adto_click`) or a link (`adto_l`) is sent; a bare share link the
  * user copied is left alone. The pasteboard is cleared only after the server
  * credited the link, and only when its change counter still equals the value
  * seen when the link was read, so nothing copied since is ever wiped.
@@ -10,7 +10,7 @@
  * clear against each other's. A read whose link was not credited just drops
  * its mark.
  */
-const TAG_RE = /[?&](?:dtg_click|dtg_l)=[^&#\s]/;
+const TAG_RE = /[?&](?:adto_click|adto_l)=[^&#\s]/;
 
 export class PasteboardGate {
   constructor(
@@ -18,7 +18,7 @@ export class PasteboardGate {
     private readonly clear: () => Promise<boolean>,
   ) {}
 
-  /** Whether [url] carries `dtg_click=` or `dtg_l=` as a query parameter. */
+  /** Whether [url] carries `adto_click=` or `adto_l=` as a query parameter. */
   static carriesClickTag(url: string): boolean {
     return TAG_RE.test(url);
   }

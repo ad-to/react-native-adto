@@ -101,10 +101,10 @@ describe('install classification', () => {
 
 describe('the pasteboard gate', () => {
   it('sends only links that name a click or a link', () => {
-    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?dtg_click=abc')).toBe(true);
-    expect(PasteboardGate.carriesClickTag('myapp://p?a=1&dtg_l=demo/x')).toBe(true);
+    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?adto_click=abc')).toBe(true);
+    expect(PasteboardGate.carriesClickTag('myapp://p?a=1&adto_l=demo/x')).toBe(true);
     expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x')).toBe(false);
-    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?dtg_click=')).toBe(false);
+    expect(PasteboardGate.carriesClickTag('https://demo.adto.app/x?adto_click=')).toBe(false);
   });
 
   it('clears only what it read, after the credit', async () => {
@@ -249,9 +249,9 @@ describe('the React Native display reads', () => {
 });
 
 describe('click params of an opened URL', () => {
-  it('reads the dec_* values and keeps every query parameter for the app', () => {
+  it('reads the adto_* values and keeps every query parameter for the app', () => {
     const click = makeLinkClick({
-      originalUrl: 'https://demo.adto.app/s?dec_deeplink=products%2F42&dec_campaign=+spring+&productId=7',
+      originalUrl: 'https://demo.adto.app/s?adto_deeplink=products%2F42&adto_campaign=+spring+&productId=7',
       slug: 's',
       username: 'demo',
     });
@@ -266,11 +266,11 @@ describe('install referrers', () => {
 
   it('the latest install-begin wins; Play wins ties; organic markers never win', () => {
     const r = pickWinner({
-      google_play: entry('google_play', { status: 'ok', referrer: 'dtg_click=a', installBeginTs: 100 }),
-      huawei: entry('huawei', { status: 'ok', referrer: 'dtg_click=b', installBeginTs: 200 }),
+      google_play: entry('google_play', { status: 'ok', referrer: 'adto_click=a', installBeginTs: 100 }),
+      huawei: entry('huawei', { status: 'ok', referrer: 'adto_click=b', installBeginTs: 200 }),
       samsung: entry('samsung', { status: 'ok', referrer: 'utm_source=google-play&utm_medium=organic', installBeginTs: 900 }),
     });
-    expect(r).toMatchObject({ status: 'ok', store: 'huawei', referrer: 'dtg_click=b', attempts: 3 });
+    expect(r).toMatchObject({ status: 'ok', store: 'huawei', referrer: 'adto_click=b', attempts: 3 });
     const tie = pickWinner({
       huawei: entry('huawei', { status: 'ok', referrer: 'x', installBeginTs: 5 }),
       google_play: entry('google_play', { status: 'ok', referrer: 'y', installBeginTs: 5 }),
@@ -294,8 +294,8 @@ describe('install referrers', () => {
     const pending = new Promise<Record<string, unknown>>((resolve) => (finish = resolve));
     const read = await readInstallReferrer({ isAndroid: true, timeoutMs: 10, oemStores: false, native: () => pending });
     expect(read.result.status).toBe('timeout');
-    finish({ google_play: { status: 'ok', referrer: 'dtg_click=late', attempts: 2 } });
-    expect((await read.late!).referrer).toBe('dtg_click=late');
+    finish({ google_play: { status: 'ok', referrer: 'adto_click=late', attempts: 2 } });
+    expect((await read.late!).referrer).toBe('adto_click=late');
   });
 
   it('asks only Play without the OEM stores', async () => {
@@ -309,10 +309,10 @@ describe('install referrers', () => {
       isAndroid: true,
       timeoutMs: 100,
       oemStores: true,
-      provider: async () => 'dtg_click=p',
+      provider: async () => 'adto_click=p',
       native: async () => null,
     });
-    expect(ok.result).toMatchObject({ status: 'ok', store: 'google_play', referrer: 'dtg_click=p' });
+    expect(ok.result).toMatchObject({ status: 'ok', store: 'google_play', referrer: 'adto_click=p' });
     const organic = await readInstallReferrer({
       isAndroid: true,
       timeoutMs: 100,

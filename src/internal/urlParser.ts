@@ -5,7 +5,7 @@ export type LinkRef = { username: string; slug: string };
 
 const LINK_TAG_RE = /^([A-Za-z0-9][A-Za-z0-9._-]*)\/([A-Za-z0-9_-]{1,128})$/;
 
-/** `dtg_l=<username>/<slug>` (query-decoded, so `%2F` arrives as `/`). */
+/** `adto_l=<username>/<slug>` (query-decoded, so `%2F` arrives as `/`). */
 function parseLinkTag(value: string): LinkRef | null {
   const m = LINK_TAG_RE.exec(value.trim());
   return m ? { username: m[1], slug: m[2] } : null;
@@ -28,10 +28,10 @@ function hostOf(url: string): string {
  *    defaults to the API host);
  *  - `<baseHost>/r/<username>/<slug>`: path mode on the API host;
  *  - `https://localhost:3000?user=<username>/<slug>`: development;
- *  - `<scheme>://<anything>?…dtg_l=<username>/<slug>`: a custom scheme names
- *    its link in `dtg_l`, never by its shape, so an app route like
+ *  - `<scheme>://<anything>?…adto_l=<username>/<slug>`: a custom scheme names
+ *    its link in `adto_l`, never by its shape, so an app route like
  *    `myapp://products/42` is not taken for a link;
- *  - `dectog://<username>/<slug>`: the development scheme, untagged;
+ *  - `adto://<username>/<slug>`: the development scheme, untagged;
  *  - `<customDomain>/<slug>` or `<customDomain>/r/<username>/<slug>` for the
  *    account's custom link domains, with [username] the account's
  *    own ('' until the server named it).
@@ -51,12 +51,12 @@ export function parseAdtoUrl(
     return { username: parts[0], slug: parts[1] };
   }
 
-  // Custom scheme: the link is named by dtg_l, never by the URI's shape.
+  // Custom scheme: the link is named by adto_l, never by the URI's shape.
   if (uri.scheme !== 'http' && uri.scheme !== 'https') {
-    const tagged = uri.queryParameters.dtg_l;
+    const tagged = uri.queryParameters.adto_l;
     if (tagged !== undefined) return parseLinkTag(tagged);
-    // Development convenience only: dectog://username/slug, no tag.
-    if (uri.scheme === 'dectog' && host !== '' && segments.length > 0) {
+    // Development convenience only: adto://username/slug, no tag.
+    if (uri.scheme === 'adto' && host !== '' && segments.length > 0) {
       return { username: host, slug: segments[0] };
     }
     return null;

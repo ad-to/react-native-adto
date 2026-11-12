@@ -29,13 +29,13 @@ export type AdtoAdvertisingId = {
 
 /** Configuration for `Adto.initialize`. */
 export type AdtoConfig = {
-  /** An SDK key (`dtg_pub_…`, dashboard Settings → SDK keys). It reports
+  /** An SDK key (`adto_pub_…`, dashboard Settings → SDK keys). It reports
    *  installs, clicks and events, reads links and makes temporary links;
    *  changing links needs a key with links:write. Never ship the account
-   *  key (`dtg_…`): it can delete links. */
+   *  key (`adto_…`): it can delete links. */
   apiKey: string;
   /** The API base URL; default https://app.adto.app. An account on the old
-   *  DecTog service sets https://app.dectog.com. */
+   *  AdTo service sets https://app.adto.app. */
   baseUrl?: string;
   /** The root tenant link hosts hang off (`{username}.<root>/{slug}`).
    *  Defaults to `adto.app` without `baseUrl`, else to its host. */

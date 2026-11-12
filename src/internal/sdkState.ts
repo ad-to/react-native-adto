@@ -4,13 +4,13 @@ import type { StateFiles } from './storage';
 export type LastOpen = { slug: string; clickId: string | null; openedAt: Date };
 
 /** A click id as the server writes it (`CLICK_ID_RE` in the server's util.ts),
- *  or null. A link's malformed `dtg_click` is never kept or sent; the
+ *  or null. A link's malformed `adto_click` is never kept or sent; the
  *  server once refused every event that named one. */
 export function validClickId(id: unknown): string | null {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{8,32}$/.test(id) ? id : null;
 }
 
-const FILE = '.dectog_sdk_state.json';
+const FILE = '.adto_sdk_state.json';
 
 /**
  * Persisted SDK identity and preferences: the customer id set by

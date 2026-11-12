@@ -165,11 +165,11 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /**
  * AdTo for React Native and Expo: links that open the app, deferred deep
  * links and install attribution, post-install events, and link management,
- * against your own AdTo server. Use the default export:
+ * on the hosted AdTo service. Use the default export:
  *
  * ```ts
  * import Adto from 'react-native-adto';
- * await Adto.initialize({ apiKey: 'dtg_pub_…' });
+ * await Adto.initialize({ apiKey: 'adto_pub_…' });
  * Adto.onLinkClick((click) => router.push(click.clickParams?.deepLink ?? '/'));
  * ```
  *
@@ -511,7 +511,7 @@ export class AdtoSdk {
     }
     let username = parsed.username;
     const slug = parsed.slug;
-    const bouncedClickId = validClickId(uri.queryParameters.dtg_click);
+    const bouncedClickId = validClickId(uri.queryParameters.adto_click);
 
     // Collection off: the app gets the link as parsed; its click and
     // open wait for setEnabled(true); nothing is resolved or sent.
@@ -581,7 +581,7 @@ export class AdtoSdk {
       ...(jsonBody ? { 'Content-Type': 'application/json' } : {}),
       Authorization: `Bearer ${c.apiKey}`,
       // The SDK build, stored on installs, events and clicks.
-      'x-dectog-sdk': SDK_IDENTITY,
+      'x-adto-sdk': SDK_IDENTITY,
       ...sdkSignatureHeaders(c.apiKey, rawBody, this.deps.now()),
     };
   }
@@ -930,7 +930,7 @@ export class AdtoSdk {
     };
   }
 
-  /** POST /api/v1/clicks: the link that opened the app, with its `dec_*` and
+  /** POST /api/v1/clicks: the link that opened the app, with its `adto_*` and
    *  `utm_*` values; the rest of the URL stays on the device. */
   private async logMobileClick(slug: string, uri: ParsedUri, clickId: string | null, receivedAt: Date): Promise<void> {
     const config = this.config;
@@ -959,7 +959,7 @@ export class AdtoSdk {
       };
       for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('utm_')) body[k] = v;
       const linkParams: Record<string, string> = {};
-      for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('dec_')) linkParams[k] = v;
+      for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('adto_')) linkParams[k] = v;
       if (Object.keys(linkParams).length) body.link_params = linkParams;
       const status = await this.post('/api/v1/clicks', body);
       this.log(status === 200 ? `Mobile click logged: ${slug}` : `Failed to log mobile click: ${status ?? 'network'}`);
