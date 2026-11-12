@@ -27,7 +27,7 @@ run denial-of-service tests against the hosted service.
 
 In scope: this repository (the TypeScript package, its Kotlin and Swift module, the config plugin),
 the server it talks to ([ad-to/adto](https://github.com/ad-to/adto)), and the hosted service
-at `adto.app`, `app.adto.app` and `*.adto.app`. The native reads are shared with
+at `adto.app`, `dashboard.adto.app`, `api.adto.app` and `*.adto.app`. The native reads are shared with
 [ad-to/flutter_adto](https://github.com/ad-to/flutter_adto); a report against them covers
 both SDKs.
 
