@@ -27,6 +27,7 @@ import {
 import { type AdtoDiagnostics, type AdtoSdkConfig, parseSdkConfig } from './models/sdkConfig';
 import { type HostEnvironment, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from './internal/environment';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
+import { deviceReadTimeoutMs } from './internal/deviceReads';
 import { classifyInstallState } from './internal/installClassifier';
 import { type InstallState, InstallStateStore, MAX_ATTEMPTS, MAX_REFERRER_LAUNCHES } from './internal/installState';
 import { isSensitiveUrl } from './internal/linkFilter';
@@ -100,8 +101,9 @@ export type AdtoDependencies = {
 };
 
 const HTTP_TIMEOUT_MS = 30_000;
-/** Auxiliary reads (device id, hardware, network, UA, Meta IPC, launch info,
- *  install dates): 1.5 s each, concurrently. */
+/** Auxiliary reads (network, UA, Meta IPC, launch info, install dates; the
+ *  device id and hardware too, which on Android get the install referrer's
+ *  longer wait): 1.5 s each, concurrently. */
 const AUX_TIMEOUT_MS = 1500;
 /** The AdServices token (Branch's dispatch_group_wait). */
 const ASA_TIMEOUT_MS = 500;
@@ -888,9 +890,9 @@ export class AdtoSdk {
     return native.appInfo();
   }
 
-  private async hardware(): Promise<HardwareInfo> {
+  private async hardware(timeoutMs = AUX_TIMEOUT_MS): Promise<HardwareInfo> {
     if (this.cachedHardware) return this.cachedHardware;
-    const info: DeviceInfo | null = await guard(() => native.deviceInfo());
+    const info: DeviceInfo | null = await guard(() => native.deviceInfo(), timeoutMs);
     const screen = this.env?.screen() ?? { width: null, height: null, density: null };
     const s = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
     const hw: HardwareInfo = {
@@ -1141,10 +1143,14 @@ export class AdtoSdk {
       native: (timeoutMs, stores) => native.installReferrers(timeoutMs, stores),
       now: this.deps.now,
     });
-    const deviceIdP = deviceTier ? guard(() => native.deviceId(config.persistDeviceId)) : Promise.resolve(null);
+    // The two reads an install is poorest without get as long as the
+    // referrer read beside them already takes (internal/deviceReads.ts).
+    const deviceReadMs = deviceReadTimeoutMs(this.isAndroid, AUX_TIMEOUT_MS, config.installReferrerTimeoutMs);
+    const deviceIdP = deviceTier ? guard(() => native.deviceId(config.persistDeviceId), deviceReadMs) : Promise.resolve(null);
     // Read always (the OS version and locale go out without the device tier);
-    // the hardware fields are sent only with it.
-    const hardwareP = guard(() => this.hardware());
+    // the hardware fields are sent only with it. hardware() bounds the native
+    // read itself; the outer guard only covers the rest.
+    const hardwareP = guard(() => this.hardware(deviceReadMs), deviceReadMs + AUX_TIMEOUT_MS);
     const networkP = deviceTier
       ? guard(async () => ({ connectivity: await native.connectivityType(), carrier: await native.carrierInfo() }))
       : Promise.resolve(null);

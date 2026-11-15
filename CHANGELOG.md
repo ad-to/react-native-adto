@@ -36,3 +36,7 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   scheme (idempotent, options checked), `diagnostics()` against the dashboard's record of the app,
   `AdtoPasteButton` (iOS 16+ `UIPasteControl`).
 - **Documentation**: `doc/api-reference.md`, and `llms.txt` in the package for AI coding agents.
+- **Slow Android phones**: the device id and hardware reads get as long as the install referrer
+  read beside them already waits (`installReferrerTimeoutMs`, 5 s by default) where they had
+  1.5 s. On real installs of the Flutter SDK, which shared the limit, about 2 % of Android
+  installs timed out on a slow first launch and arrived with no device id and no model.
