@@ -1,3 +1,4 @@
+import { deviceReadTimeoutMs } from '../src/internal/deviceReads';
 import { iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from '../src/internal/environment';
 import { classifyInstallState } from '../src/internal/installClassifier';
 import { LinkDeduper } from '../src/internal/linkDeduper';
@@ -96,6 +97,17 @@ describe('install classification', () => {
     expect(classifyInstallState({ isAndroid: false, executableCtimeTs: 1000, libraryCtimeTs: 0 })).toBe('install');
     expect(classifyInstallState({ isAndroid: false, documentsCtimeTs: 5 })).toBe('install');
     expect(classifyInstallState({ isAndroid: false })).toBeNull();
+  });
+});
+
+describe('how long the device id and hardware reads may take', () => {
+  it('Android: as long as the install referrer is waited for, never less than the usual budget', () => {
+    expect(deviceReadTimeoutMs(true, 1500, 5000)).toBe(5000);
+    expect(deviceReadTimeoutMs(true, 1500, 500)).toBe(1500);
+  });
+
+  it('iOS has no referrer to wait for and keeps the usual budget', () => {
+    expect(deviceReadTimeoutMs(false, 1500, 5000)).toBe(1500);
   });
 });
 
