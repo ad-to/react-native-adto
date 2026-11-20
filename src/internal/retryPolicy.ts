@@ -11,8 +11,8 @@ export function installRetryDecision(status: number | null): RetryDecision {
   if (status >= 200 && status < 300) return 'done';
   // 408 and 429 are transient like 5xx; 429 also carries Retry-After.
   if (status === 408 || status === 429 || status >= 500) return 'retryNow';
-  // 401 (the app may ship a fix), 400/404/413…: one more try next launch,
-  // bounded by the cross-launch attempt cap.
+  // 401 (the app may ship a fix), 400/404/413…: tried again at the next
+  // launch, until the install is 14 days old.
   return 'retryLater';
 }
 

@@ -12,8 +12,10 @@ import { uuidV4 } from './uuid';
  *  - `package_first_install_ts`: the package's first-install time when the
  *    file was written; a restored backup no longer matches and the flow
  *    starts over;
- *  - `attempt` / `abandoned`: ten launches without a success and the SDK
- *    stops trying;
+ *  - `attempt` / `abandoned`: tries are counted (the server stores the
+ *    count) and the SDK stops trying once the install is [MAX_AGE_MS] old.
+ *    Retries in the same session (Adto.ts) count too, so the limit is an
+ *    age, not a number of tries;
  *  - `referrer_claimed` and friends: a non-definitive Play referrer is
  *    re-read on later launches, and marked claimed only once the server
  *    acknowledged it.
@@ -48,10 +50,16 @@ export type InstallDecision =
 
 const VERSION = 2;
 export const INSTALL_FILE = '.adto_install.json';
-/** How long a `pending` claim suppresses a re-POST. */
-export const PENDING_CLAIM_TTL_MS = 5 * 60_000;
-/** Cross-launch cap on install POST attempts. */
-export const MAX_ATTEMPTS = 10;
+/** How long a `pending` claim holds off another try before it is taken to
+ *  belong to a try that never finished (the app was closed). The longest
+ *  try (the reads, two 15 s posts and a back-off of at most 10 s) ends
+ *  within a minute. */
+export const PENDING_CLAIM_TTL_MS = 90_000;
+/** How long after the first try the SDK keeps trying: an install that old
+ *  is abandoned on the device and the server never hears about it. An older
+ *  SDK abandoned after ten tries instead; such an install younger than this
+ *  is tried again. */
+export const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 /** How many later launches re-read a non-definitive referrer. */
 export const MAX_REFERRER_LAUNCHES = 5;
 const STATUSES: InstallStatus[] = ['pending', 'tracked', 'failed', 'abandoned'];
@@ -175,13 +183,15 @@ export class InstallStateStore {
       case 'tracked':
         return { kind: 'alreadyTracked', state: existing };
       case 'abandoned':
-        return { kind: 'abandoned', state: existing };
+        // Given up by an older SDK after ten tries: tried again while young.
+        return this.retry(existing, now);
       case 'pending': {
         const at = existing.attemptedAt;
         if (at && now.getTime() - at.getTime() < PENDING_CLAIM_TTL_MS && now.getTime() >= at.getTime()) {
           return { kind: 'inFlight', state: existing };
         }
-        return this.retry(existing, now);
+        // The claim outlived any try: the app was closed before an answer.
+        return this.retry({ ...existing, lastError: 'interrupted' }, now);
       }
       case 'failed':
         return this.retry(existing, now);
@@ -216,7 +226,8 @@ export class InstallStateStore {
   }
 
   private async retry(existing: InstallState, now: Date): Promise<InstallDecision> {
-    if (existing.attempt >= MAX_ATTEMPTS) {
+    if (now.getTime() - existing.createdAt.getTime() >= MAX_AGE_MS) {
+      if (existing.status === 'abandoned') return { kind: 'abandoned', state: existing };
       const gone: InstallState = { ...existing, status: 'abandoned', lastAttemptAt: now };
       await this.persist(gone);
       return { kind: 'abandoned', state: gone };
@@ -242,10 +253,17 @@ export class InstallStateStore {
     return next;
   }
 
-  async markFailed(error: string, now: Date = new Date()) {
+  /** The try failed for [reason] (internal/installFailure.ts): a later try,
+   *  in this session or a later launch, reports it as `previous_error`. */
+  async markFailed(reason: string, now: Date = new Date()) {
     const s = this.state;
     if (!s) return null;
-    const next: InstallState = { ...s, status: 'failed', lastAttemptAt: now, lastError: error.length > 512 ? error.slice(0, 512) : error };
+    const next: InstallState = {
+      ...s,
+      status: 'failed',
+      lastAttemptAt: now,
+      lastError: reason.length > 512 ? reason.slice(0, 512) : reason,
+    };
     await this.persist(next);
     return next;
   }

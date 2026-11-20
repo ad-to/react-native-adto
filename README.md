@@ -115,11 +115,17 @@ Adto.onAppInstalled((verdict) => {
 await Adto.initialize({ apiKey: 'adto_pub_…' });
 ```
 
-`initialize` registers the install once per install (retried on later launches with the same
-idempotency key), reads the deterministic signals first (the Play and OEM store referrers on
-Android, a copied link on iOS, Meta's referrer, Apple Search Ads when enabled) and reports the link
-that opened the app. `verdict.matched` says whether a link is credited, `matchSource` and
-`matchConfidence` say how; at medium confidence `routing` names a link to route to without credit.
+`initialize` registers the install once per install (retried with the same idempotency key),
+reads the deterministic signals first (the Play and OEM store referrers on Android, a copied link
+on iOS, Meta's referrer, Apple Search Ads when enabled) and reports the link that opened the app.
+`verdict.matched` says whether a link is credited, `matchSource` and `matchConfidence` say how; at
+medium confidence `routing` names a link to route to without credit.
+
+When the first launch has no connection, the registration is tried again in the same session:
+after a wait (30 seconds, then longer), when the app comes back to the foreground, and as soon as
+a queued event goes through. After a server error (a 5xx, 408 or 429) only the waits apply,
+stretched to a longer `Retry-After`. Later launches keep trying until the install is 14 days old,
+so `onAppInstalled` can also emit for the first time well after `initialize`.
 
 ### Events
 

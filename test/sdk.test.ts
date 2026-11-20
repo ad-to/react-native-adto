@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'crypto';
 import type { AdtoSdk } from '../src/Adto';
 import type { AdtoLinkClick } from '../src/models/click';
 import type { AdtoAppInstallResponse } from '../src/models/install';
+import { INSTALL_FILE } from '../src/internal/installState';
 import { setNativeModuleForTest } from '../src/internal/native';
 import { SDK_VERSION } from '../src/version';
 import { config, Harness, wire } from './harness';
@@ -720,5 +721,273 @@ describe('without the native module (Expo Go, the web)', () => {
     expect(h.paths).not.toContain('POST /api/v1/app-installs');
     expect(clicks[0]?.slug).toBe('spring');
     await lone.dispose();
+  });
+});
+
+// The install goes out at the app's first launch; a launch without a
+// connection used to leave it for the next launch while identify, which
+// rides the event queue, went through: a customer with no install. Now the
+// SDK tries again in the same session.
+describe('install retries in the same session', () => {
+  const INSTALLS = '/api/v1/app-installs';
+  const installs = () => h.bodies(INSTALLS);
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Real time passes until [done] holds; settle() lets none pass. */
+  const until = async (done: () => boolean, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!done()) {
+      if (Date.now() > end) throw new Error('the condition never held');
+      await wait(10);
+    }
+  };
+  // Retry-After 0 keeps the try's own second post from waiting a back-off.
+  const busy = { status: 503, body: '<html>busy</html>', headers: { 'retry-after': '0' } };
+  const ATTEMPT_ID = '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b';
+  /** A sentinel as an earlier launch left it. */
+  const sentinel = (fields: Record<string, unknown>) =>
+    h.files.files.set(
+      INSTALL_FILE,
+      JSON.stringify({
+        v: 2,
+        install_attempt_id: ATTEMPT_ID,
+        referrer_claimed: false,
+        referrer_launches: 0,
+        asa_claimed: false,
+        plugin_version: SDK_VERSION,
+        ...fields,
+      }),
+    );
+
+  it('an install that failed at launch is retried a little later, and says why the first try failed', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [50] });
+    let offline = true;
+    h.answer = async (r) => {
+      // React Native's fetch names no cause: a failed request is all it says.
+      if (offline && r.path === INSTALLS) throw new TypeError('Network request failed');
+      return undefined;
+    };
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2); // the launch's try posts twice
+    expect(sdk.currentAppInstall).toBeNull();
+
+    offline = false;
+    await until(() => sdk.currentAppInstall != null);
+    expect(installs()).toHaveLength(3);
+    expect(installs()[0]).not.toHaveProperty('previous_error');
+    expect(installs()[2]).toMatchObject({ attempt: 2, previous_error: 'connection', install_attempt_id: installs()[0].install_attempt_id });
+  });
+
+  it('a timed retry goes when its timer fires, whatever the device clock says', async () => {
+    // The clock stands still (or was set back): the timer's own time counts.
+    const frozen = Date.now();
+    h.clock = () => frozen;
+    sdk = h.sdk({ installRetryWaitsMs: [50] });
+    let down = true;
+    h.answer = async (r) => (down && r.path === INSTALLS ? busy : undefined);
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+    down = false;
+    await until(() => sdk.currentAppInstall != null);
+    expect(installs()).toHaveLength(3);
+  });
+
+  it('dispose cancels the retries and stops watching the app come back', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [20], installRetrySpacingMs: 0 });
+    let release = () => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    h.answer = async (r) => {
+      if (r.path !== INSTALLS) return undefined;
+      await released;
+      return busy;
+    };
+    const initialized = sdk.initialize(config);
+    await until(() => installs().length === 1);
+    expect(h.appStateListeners).toBe(1);
+    await sdk.dispose();
+    expect(h.appStateListeners).toBe(0);
+    release(); // the try still running fails after dispose
+    await initialized.catch(() => undefined);
+    await wait(150);
+    expect(installs().filter((b) => b.attempt !== 1)).toEqual([]);
+  });
+
+  it('a refusal the same request would meet again waits for the next launch', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [20], installRetrySpacingMs: 0 });
+    h.responses[INSTALLS] = { status: 400, body: '{"error":{"code":"invalid_request","message":"no","request_id":"r"}}' };
+    await sdk.initialize(config);
+    await sdk.identify({ customerId: 'refused-1' });
+    await sdk.flush();
+    h.appStateChange('background');
+    h.appStateChange('active');
+    await wait(100); // five times the retry wait
+    await h.settle();
+    expect(installs()).toHaveLength(1);
+    expect(h.paths).toContain('POST /api/v1/events');
+  });
+
+  it('an event batch with no install id waits for the install try in flight, and carries its id', async () => {
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    h.answer = async (r) => {
+      if (r.path === INSTALLS) await answered;
+      return undefined;
+    };
+    const initialized = sdk.initialize(config);
+    await until(() => installs().length === 1); // the try is in flight
+    await sdk.identify({ customerId: 'waits-1' });
+    const flushed = sdk.flush();
+    await wait(100);
+    expect(h.paths).not.toContain('POST /api/v1/events');
+
+    answer();
+    await initialized;
+    await flushed;
+    expect(h.bodies('/api/v1/events')[0].install_id).toBe(sdk.currentAppInstall!.installId);
+  });
+
+  it('an event batch that goes through starts an install that had no connection again at once', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [3_600_000], installRetrySpacingMs: 0 });
+    let offline = true;
+    h.answer = async (r) => {
+      if (offline && r.path === INSTALLS) throw new TypeError('Network request failed');
+      return undefined;
+    };
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+
+    offline = false;
+    await sdk.identify({ customerId: 'back-1' });
+    await sdk.flush();
+    await until(() => sdk.currentAppInstall != null);
+    expect(installs()).toHaveLength(3);
+    expect(installs()[2]).toMatchObject({ attempt: 2, previous_error: 'connection' });
+  });
+
+  // A delivered batch or the app's return shows the connection works, not
+  // that the install endpoint recovered: every waiting phone would retry a
+  // failing server every 30 seconds.
+  it('an install the server refused keeps its back-off when a batch goes through or the app comes back', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [3_600_000], installRetrySpacingMs: 0 });
+    h.answer = async (r) => (r.path === INSTALLS ? busy : undefined);
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+
+    await sdk.identify({ customerId: 'busy-1' });
+    await sdk.flush();
+    h.appStateChange('background');
+    h.appStateChange('active');
+    await wait(50);
+    await h.settle();
+    expect(h.paths).toContain('POST /api/v1/events');
+    expect(installs()).toHaveLength(2);
+  });
+
+  it('a Retry-After longer than the next wait is honoured', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [10] });
+    let limited = true;
+    h.answer = async (r) =>
+      limited && r.path === INSTALLS
+        ? {
+            status: 429,
+            body: '{"error":{"code":"rate_limited","message":"slow down","request_id":"r"}}',
+            headers: { 'retry-after': '1' },
+          }
+        : undefined;
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+    limited = false;
+    const ended = Date.now();
+    await wait(500);
+    expect(installs()).toHaveLength(2); // the server asked for a second
+    await until(() => installs().length === 3);
+    expect(Date.now() - ended).toBeGreaterThanOrEqual(900);
+    expect(installs()[2]).toMatchObject({ attempt: 2, previous_error: 'http_429:rate_limited' });
+  });
+
+  it('coming back to the app starts an install that had no connection again, once 30 seconds have passed since the last try', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [3_600_000] });
+    let offline = true;
+    h.answer = async (r) => {
+      if (offline && r.path === INSTALLS) throw new TypeError('Network request failed');
+      return undefined;
+    };
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+
+    offline = false;
+    h.appStateChange('background');
+    h.appStateChange('active'); // right after the try: too soon
+    await wait(50);
+    await h.settle();
+    expect(installs()).toHaveLength(2);
+
+    const later = Date.now() + 31_000;
+    h.clock = () => later;
+    h.appStateChange('background');
+    h.appStateChange('active');
+    await until(() => sdk.currentAppInstall != null);
+    expect(installs()).toHaveLength(3);
+    expect(installs()[2]).toMatchObject({ attempt: 2, previous_error: 'connection' });
+  });
+
+  it('turning collection off cancels the retry', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [50] });
+    h.answer = async (r) => (r.path === INSTALLS ? busy : undefined);
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(2);
+    await sdk.setEnabled(false);
+    await wait(200);
+    expect(installs()).toHaveLength(2);
+  });
+
+  it('a retry in the same session sends the link the launch read from the pasteboard, without reading again', async () => {
+    h.os = 'ios';
+    h.native.getInstallDates = async () => ({
+      documentsCtime: 1_700_000_000_000,
+      libraryCtime: 1_700_000_000_000,
+      executableCtime: 1_700_000_000_500,
+    });
+    let reads = 0;
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.readPasteboardUrl = async () => (reads++, 'https://demo.adto.app/spring?adto_click=abc12345');
+    sdk = h.sdk({ installRetryWaitsMs: [50] });
+    let down = true;
+    h.answer = async (r) => (down && r.path === INSTALLS ? busy : undefined);
+    await sdk.initialize(config);
+    down = false;
+    await until(() => sdk.currentAppInstall != null);
+    expect(reads).toBe(1);
+    expect(installs().map((b) => b.clipboard_url)).toEqual(Array(3).fill('https://demo.adto.app/spring?adto_click=abc12345'));
+  });
+
+  it('a try the app was closed during is reported as interrupted at the next launch', async () => {
+    const began = new Date(Date.now() - 2 * 60_000).toISOString();
+    sentinel({ status: 'pending', attempt: 1, created_at: began, attempted_at: began });
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).toMatchObject({ attempt: 2, previous_error: 'interrupted', install_attempt_id: ATTEMPT_ID });
+  });
+
+  it("another try's claim is looked at again when it runs out", async () => {
+    // Another process claimed the try; its claim holds for half a second more.
+    const began = new Date(Date.now() - 89_500).toISOString();
+    sentinel({ status: 'pending', attempt: 1, created_at: began, attempted_at: began });
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(0);
+    await until(() => sdk.currentAppInstall != null);
+    expect(installs()[0]).toMatchObject({ attempt: 2, previous_error: 'interrupted', install_attempt_id: ATTEMPT_ID });
+  });
+
+  it('an install the previous SDK gave up on is registered again while it is younger than 14 days', async () => {
+    sentinel({
+      status: 'abandoned',
+      attempt: 10,
+      created_at: new Date(Date.now() - 2 * 24 * 3_600_000).toISOString(),
+      last_error: 'AdtoError: Network error: Network request failed',
+    });
+    await sdk.initialize(config);
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).toMatchObject({ attempt: 11, previous_error: 'connection', install_attempt_id: ATTEMPT_ID });
+    expect(sdk.currentAppInstall).not.toBeNull();
   });
 });

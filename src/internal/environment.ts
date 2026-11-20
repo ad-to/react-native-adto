@@ -1,12 +1,19 @@
 /**
  * What the SDK needs from React Native, behind one seam so the SDK core runs
- * (and is tested) without it: links (`Linking`), the platform, the screen
- * and the clock-free bits of the device. `reactNativeEnvironment()` reads
- * them from 'react-native' at initialize time.
+ * (and is tested) without it: links (`Linking`), the app coming to the
+ * foreground (`AppState`), the platform, the screen and the clock-free bits
+ * of the device. `reactNativeEnvironment()` reads them from 'react-native'
+ * at initialize time.
  */
 export type LinkingLike = {
   getInitialURL(): Promise<string | null>;
   addEventListener(type: 'url', handler: (event: { url: string }) => void): { remove(): void };
+};
+
+/** React Native's AppState: 'change' passes 'active' when the app comes to
+ *  the foreground, 'background' or 'inactive' when it leaves. */
+export type AppStateLike = {
+  addEventListener(type: 'change', handler: (state: string) => void): { remove(): void };
 };
 
 export type HostEnvironment = {
@@ -15,6 +22,8 @@ export type HostEnvironment = {
   /** Whether this is a development build (`__DEV__`). */
   isDev: boolean;
   linking: LinkingLike | null;
+  /** Null where React Native has none. */
+  appState: AppStateLike | null;
   /** The display in physical pixels, and the pixel ratio, as strings. */
   screen(): { width: string | null; height: string | null; density: string | null };
   /** The text scale React Native applies for the user's text-size setting
@@ -39,6 +48,7 @@ export function reactNativeEnvironment(): HostEnvironment {
     os: rn.Platform.OS,
     isDev: typeof __DEV__ !== 'undefined' ? __DEV__ : false,
     linking: rn.Linking,
+    appState: rn.AppState ?? null,
     screen: () => {
       try {
         const { width, height } = rn.Dimensions.get('screen');
