@@ -29,7 +29,8 @@ import { type HostEnvironment, iosTextSize, reactNativeEnvironment, timezoneOffs
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
 import { classifyInstallState } from './internal/installClassifier';
-import { type InstallState, InstallStateStore, MAX_ATTEMPTS, MAX_REFERRER_LAUNCHES } from './internal/installState';
+import { installFailureReason, isTransientInstallFailure, isTransportFailure, previousErrorForWire } from './internal/installFailure';
+import { type InstallState, InstallStateStore, MAX_AGE_MS, MAX_REFERRER_LAUNCHES, PENDING_CLAIM_TTL_MS } from './internal/installState';
 import { isSensitiveUrl } from './internal/linkFilter';
 import { LinkDeduper } from './internal/linkDeduper';
 import { type AppInfo, type DeviceInfo, hasNativeModule, native } from './internal/native';
@@ -98,6 +99,14 @@ export type AdtoDependencies = {
   files?: StateFiles;
   environment?: () => HostEnvironment;
   now?: () => number;
+  /** The waits before an install retry in the same session, after a try
+   *  that failed for a reason that may pass; the last repeats. Default
+   *  30 s, 2, 5 and 10 minutes; a longer Retry-After from the server wins. */
+  installRetryWaitsMs?: readonly number[];
+  /** The least time between a try's end and a retry that the app coming
+   *  back, or an event batch that went through, starts early after a failed
+   *  connection. Default 30 s. */
+  installRetrySpacingMs?: number;
 };
 
 const HTTP_TIMEOUT_MS = 30_000;
@@ -109,11 +118,24 @@ const AUX_TIMEOUT_MS = 1500;
 const ASA_TIMEOUT_MS = 500;
 /** The pasteboard read: iOS 16+ blocks it on the alert the user answers. */
 const PASTEBOARD_TIMEOUT_MS = 6000;
-/** Install POST: two attempts in this process, 15 s each; a longer
- *  Retry-After than 10 s defers to the next launch. */
+/** Install POST: two posts in one try, 15 s each; a Retry-After longer than
+ *  10 s ends the try, and a later try sends it again. */
 const INSTALL_POST_TIMEOUT_MS = 15_000;
 const INSTALL_POST_ATTEMPTS = 2;
 const MAX_IN_PROCESS_RETRY_AFTER_MS = 10_000;
+/** In-session install retries: after a try that failed for a reason that
+ *  may pass (no connection, a timeout, a 5xx), the next try waits this long,
+ *  or as long as the server's Retry-After when that is longer; the last wait
+ *  repeats while the app runs. */
+const INSTALL_RETRY_WAITS_MS: readonly number[] = [30_000, 2 * 60_000, 5 * 60_000, 10 * 60_000];
+const INSTALL_RETRY_SPACING_MS = 30_000;
+/** How long an event batch with no install id waits for an install try, so
+ *  it can carry the id. The longest try ends within a minute; the batch goes
+ *  anyway after this. */
+const EVENTS_WAIT_FOR_INSTALL_MS = 45_000;
+/** setTimeout's longest wait: a longer one fires at once, so a server's
+ *  Retry-After is held to it. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const MAX_LINK_RESULTS = 50;
 const MAX_PARKED_LINKS = 10;
 
@@ -130,6 +152,20 @@ type ParkedLink = {
 /** A link read from the pasteboard, with the pasteboard's change
  *  counter at that read: the mark only this read's verdict clears against. */
 type PastedLink = { url: string; mark: number | null };
+
+/** The first-launch pasteboard read; a read that outlives the POST comes
+ *  back as [late]. */
+type ClipboardRead = { read: PastedLink | null; late: Promise<PastedLink | null> | null };
+
+/** How one install try ended. */
+type InstallRun =
+  /** Registered (now or before), or given up: nothing more this session. */
+  | { kind: 'settled' }
+  /** Another try holds the claim: look again after [recheckInMs]. */
+  | { kind: 'inFlight'; recheckInMs: number }
+  /** Failed for [reason] (internal/installFailure.ts); [retryAfterMs] when
+   *  the server asked for a wait. */
+  | { kind: 'failed'; reason: string; retryAfterMs: number | null };
 
 type HardwareInfo = {
   deviceModel: string | null;
@@ -184,8 +220,29 @@ export class AdtoSdk {
   private env: HostEnvironment | null = null;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
+  /** The install try in flight, or the finished one once the install is
+   *  settled (registered, or given up). Set before the try's first await so
+   *  two tries never run at once; cleared after a try that may be retried. */
   private installTracking: Promise<void> | null = null;
+  /** Whether a later try in this session may help: the last one failed for
+   *  a reason that may pass, or met another try's claim. */
+  private installRetryable = false;
+  /** The next timed retry, and when it is due (the SDK's clock). */
+  private installRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private installRetryAt: number | null = null;
+  /** Timed retries scheduled in this session: picks the wait. */
+  private installRetries = 0;
+  /** When the last install try in this session ended, and why it failed
+   *  (null when it did not fail). */
+  private installTryEndedAt: number | null = null;
+  private installLastFailure: string | null = null;
+  /** The first-launch pasteboard read, once per process: a retry in the same
+   *  session reuses it instead of reading (and on iOS asking) again. */
+  private clipboardRead: Promise<ClipboardRead> | null = null;
   private linkSubscription: { remove(): void } | null = null;
+  /** Tries an install that had no connection again when the app comes back
+   *  to the foreground. */
+  private appStateSubscription: { remove(): void } | null = null;
 
   private readonly linkListeners = new Set<(click: AdtoLinkClick) => void>();
   private readonly installListeners = new Set<(verdict: AdtoAppInstallResponse) => void>();
@@ -220,6 +277,8 @@ export class AdtoSdk {
       files: deps.files ?? defaultFiles(),
       environment: deps.environment ?? reactNativeEnvironment,
       now: deps.now ?? Date.now,
+      installRetryWaitsMs: deps.installRetryWaitsMs?.length ? deps.installRetryWaitsMs : INSTALL_RETRY_WAITS_MS,
+      installRetrySpacingMs: deps.installRetrySpacingMs ?? INSTALL_RETRY_SPACING_MS,
     };
     this.files = this.deps.files;
     this.installState = new InstallStateStore(this.files);
@@ -238,9 +297,10 @@ export class AdtoSdk {
 
   /**
    * Start the SDK: read its state, register the install on the first launch
-   * (once per install, retried on later launches), report the link that
-   * opened the app and start listening for links. Call once, early; a failed
-   * call can be retried with a corrected config.
+   * (once per install; a try that fails is tried again later in the session
+   * and on later launches), report the link that opened the app and start
+   * listening for links. Call once, early; a failed call can be retried with
+   * a corrected config.
    */
   initialize(config: AdtoConfig): Promise<void> {
     if (this.initialized) return Promise.reject(AdtoError.configuration('Adto is already initialized'));
@@ -269,6 +329,7 @@ export class AdtoSdk {
       // Set before the links are read: the cold-start link must not be
       // refused as "not initialized".
       this.initialized = true;
+      this.watchForeground();
       // The dashboard's settings before the registration reads them.
       await this.loadSdkConfig();
       await this.startTelemetry();
@@ -283,13 +344,16 @@ export class AdtoSdk {
       this.initialized = false;
       this.linkSubscription?.remove();
       this.linkSubscription = null;
+      this.stopWatchingForeground();
+      this.stopInstallRetries();
       throw e instanceof AdtoError && e.type === 'configuration'
         ? e
         : AdtoError.configuration(`Failed to initialize: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
-  /** Stop listening and flush once; queued events stay on disk. */
+  /** Stop listening and the install retries, and flush once (which can wait
+   *  for an install try, as `flush` does); queued events stay on disk. */
   async dispose(): Promise<void> {
     this.linkSubscription?.remove();
     this.linkSubscription = null;
@@ -297,6 +361,10 @@ export class AdtoSdk {
     this.installListeners.clear();
     await this.eventQueue.flush();
     this.eventQueue.stop();
+    // No install retry outlives the SDK: a try still running ends on its own.
+    this.stopInstallRetries();
+    this.stopWatchingForeground();
+    this.installRetryable = false;
     this.initialized = false;
     this.config = null;
     this.initPromise = null;
@@ -1008,10 +1076,134 @@ export class AdtoSdk {
       this.log('Collection off: the install registration waits for setEnabled(true)');
       return Promise.resolve();
     }
-    return (this.installTracking ??= this.trackAppInstallOnce());
+    return (this.installTracking ??= this.runInstallTry());
   }
 
-  private async trackAppInstallOnce(): Promise<void> {
+  /** One install try, then what follows it in this session: nothing once the
+   *  install is settled; a timed retry after a failure that may pass, or when
+   *  another try's claim runs out. */
+  private runInstallTry(): Promise<void> {
+    const attempt: Promise<void> = this.trackAppInstallOnce().then((run) => {
+      // Disposed, or a recovery started a newer try: that one owns the state.
+      if (this.installTracking === attempt) this.afterInstallTry(run);
+    });
+    return attempt;
+  }
+
+  private afterInstallTry(run: InstallRun): void {
+    this.installTryEndedAt = this.deps.now();
+    this.installLastFailure = run.kind === 'failed' ? run.reason : null;
+    this.stopInstallRetries();
+    switch (run.kind) {
+      case 'settled':
+        this.installRetryable = false;
+        return;
+      case 'inFlight':
+        this.installTracking = null;
+        this.installRetryable = true;
+        this.scheduleInstallRetry(run.recheckInMs);
+        return;
+      case 'failed': {
+        this.installTracking = null;
+        this.installRetryable = isTransientInstallFailure(run.reason);
+        if (!this.installRetryable) return;
+        const waits = this.deps.installRetryWaitsMs;
+        const wait = waits[Math.min(this.installRetries, waits.length - 1)];
+        // A server's Retry-After longer than the wait is honoured.
+        this.scheduleInstallRetry(Math.min(Math.max(wait, run.retryAfterMs ?? 0), MAX_TIMER_MS));
+        this.installRetries++;
+      }
+    }
+  }
+
+  private scheduleInstallRetry(waitMs: number): void {
+    // Collection went off while the try ran: setEnabled(true) starts the next.
+    if (!this.initialized || !this.sdkState.enabled) return;
+    this.installRetryAt = this.deps.now() + waitMs;
+    this.installRetryTimer = setTimeout(() => {
+      // Due now, whatever the SDK's clock says: the timer keeps its own time,
+      // and a retry skipped here would not come back.
+      this.installRetryTimer = null;
+      this.installRetryAt = null;
+      void this.retryInstall(false);
+    }, waitMs);
+  }
+
+  /** No timed retry pending (a try started, collection off, dispose). */
+  private stopInstallRetries(): void {
+    if (this.installRetryTimer != null) clearTimeout(this.installRetryTimer);
+    this.installRetryTimer = null;
+    this.installRetryAt = null;
+  }
+
+  /**
+   * Starts the install again unless a try is running, the install is
+   * settled, or the last try failed for a reason the same request would meet
+   * again (that waits for the next launch). A timed retry waits until it is
+   * due; a [force]d one (the app came back, an event batch went through: the
+   * connection may be back) only the retry spacing, and only after a failed
+   * connection: a server that answered keeps its own back-off.
+   */
+  private retryInstall(force: boolean): Promise<void> {
+    const running = this.installTracking;
+    if (running) return running;
+    if (!this.installRetryable || !this.initialized || !this.sdkState.enabled) return Promise.resolve();
+    const now = this.deps.now();
+    if (force) {
+      // A working connection says nothing of a server that refused.
+      const failure = this.installLastFailure;
+      if (failure != null && !isTransportFailure(failure)) return Promise.resolve();
+      const ended = this.installTryEndedAt;
+      if (ended != null && now - ended < this.deps.installRetrySpacingMs) return Promise.resolve();
+    } else {
+      const at = this.installRetryAt;
+      if (at != null && now < at) return Promise.resolve();
+    }
+    this.stopInstallRetries();
+    return this.trackAppInstallIfNeeded();
+  }
+
+  /** Whether a timed install retry is due now. */
+  private get installRetryDue(): boolean {
+    if (!this.installRetryable || this.installTracking) return false;
+    const at = this.installRetryAt;
+    return at == null || this.deps.now() >= at;
+  }
+
+  /** Before an event batch with no install id: the install try in flight,
+   *  or a retry that is due, runs first, for at most 45 s, so the batch can
+   *  carry the id. */
+  private async installBeforeEvents(): Promise<void> {
+    if (this.lastInstallId) return;
+    const attempt = this.installTracking ?? (this.installRetryDue ? this.retryInstall(false) : null);
+    if (!attempt) return;
+    try {
+      await withTimeout(attempt, EVENTS_WAIT_FOR_INSTALL_MS);
+    } catch {
+      // The batch goes without the id.
+    }
+  }
+
+  private watchForeground(): void {
+    this.stopWatchingForeground();
+    try {
+      this.appStateSubscription =
+        this.env?.appState?.addEventListener('change', (state) => {
+          if (state === 'active') void this.retryInstall(true);
+        }) ?? null;
+    } catch {
+      // No AppState to listen to: no retries when the app comes back.
+      this.appStateSubscription = null;
+    }
+  }
+
+  private stopWatchingForeground(): void {
+    this.appStateSubscription?.remove();
+    this.appStateSubscription = null;
+  }
+
+  /** One install registration try: how it ended, and why it failed. */
+  private async trackAppInstallOnce(): Promise<InstallRun> {
     try {
       // The package's first-install time validates the sentinel against a
       // restored backup.
@@ -1022,13 +1214,17 @@ export class AdtoSdk {
         case 'alreadyTracked':
           this.lastInstallId ??= decision.state.installId ?? this.sdkState.installId;
           this.log('App install already tracked');
-          return;
-        case 'inFlight':
-          this.log('App install registration already in flight');
-          return;
+          return { kind: 'settled' };
+        case 'inFlight': {
+          // Another try holds the claim; look again when it runs out.
+          const at = decision.state.attemptedAt?.getTime();
+          const left = at == null ? PENDING_CLAIM_TTL_MS : PENDING_CLAIM_TTL_MS - (this.deps.now() - at);
+          this.log('App install registration already in flight: checking again when its claim runs out');
+          return { kind: 'inFlight', recheckInMs: Math.max(0, left) + 1000 };
+        }
         case 'abandoned':
-          this.log(`App install registration abandoned after ${MAX_ATTEMPTS} attempts`);
-          return;
+          this.log(`App install registration abandoned: not registered within ${MAX_AGE_MS / 86_400_000} days`);
+          return { kind: 'settled' };
         case 'start':
           break;
       }
@@ -1066,13 +1262,20 @@ export class AdtoSdk {
           this.pendingPaste = null;
           void this.claimClipboard(pendingPaste, 'paste_control');
         }
+        return { kind: 'settled' };
       } catch (e) {
-        // The next launch re-POSTs with the SAME install_attempt_id.
-        await this.installState.markFailed(String(e), new Date(this.deps.now()));
-        this.log(`Failed to register the install: ${String(e)}`);
+        // Downgrade the claim to a retry marker: a later try, in this session
+        // or a later launch, re-POSTs with the SAME install_attempt_id and
+        // says why this one failed.
+        const reason = installFailureReason(e);
+        await this.installState.markFailed(reason, new Date(this.deps.now()));
+        this.log(`Failed to register the install (${reason}): ${String(e)}`);
+        const retryAfter = e instanceof AdtoError ? e.details?.retry_after_ms : null;
+        return { kind: 'failed', reason, retryAfterMs: typeof retryAfter === 'number' ? retryAfter : null };
       }
     } catch (e) {
       this.log(`Failed to register the install: ${String(e)}`);
+      return { kind: 'failed', reason: 'other', retryAfterMs: null };
     }
   }
 
@@ -1090,7 +1293,7 @@ export class AdtoSdk {
    * pasteboard is only read (iOS 16+ alert) when it holds a URL. A read that
    * outlives the POST (the alert answered late) comes back as [late].
    */
-  private async readClipboardAdtoUrl(): Promise<{ read: PastedLink | null; late: Promise<PastedLink | null> | null }> {
+  private async readClipboardAdtoUrl(): Promise<ClipboardRead> {
     const none = { read: null, late: null };
     const config = this.config;
     if (!config || (!this.isIOS && !this.isAndroid) || !this.readClipboard(config)) return none;
@@ -1160,8 +1363,11 @@ export class AdtoSdk {
     const metaP = fbAppId && this.isAndroid ? guard(() => native.metaReferrer(fbAppId)) : Promise.resolve(null);
     // A recovery registration happens mid-session; the
     // first-launch read would prompt again, credit whatever link the user
-    // copied since and clear it. The server ignores it there anyway.
-    const clipboardP = state.recoveredFrom ? Promise.resolve({ read: null, late: null }) : this.readClipboardAdtoUrl();
+    // copied since and clear it. The server ignores it there anyway. A
+    // retry in the same session sends what the first try read.
+    const clipboardP: Promise<ClipboardRead> = state.recoveredFrom
+      ? Promise.resolve({ read: null, late: null })
+      : (this.clipboardRead ??= this.readClipboardAdtoUrl());
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
     const asaP =
@@ -1262,6 +1468,8 @@ export class AdtoSdk {
       put('install_attempt_id', state.installAttemptId);
       put('recovered_from', state.recoveredFrom);
       put('attempt', state.attempt);
+      // Why the try before this one failed (internal/installFailure.ts).
+      put('previous_error', state.attempt > 1 ? previousErrorForWire(state.lastError) : null);
       put('created_at_client', state.createdAt.toISOString());
       put('sent_at_client', new Date(this.deps.now()).toISOString());
       put('referrer_status', referrer.status);
@@ -1524,6 +1732,7 @@ export class AdtoSdk {
    *  it (it can never succeed and must not wedge the queue). */
   private async postEventsBatch(batch: QueuedEvent[]): Promise<EventSendOutcome> {
     try {
+      await this.installBeforeEvents();
       const deviceId = await this.deviceIdForTelemetry();
       const raw = JSON.stringify({
         ...(deviceId ? { device_id: deviceId } : {}),
@@ -1542,6 +1751,9 @@ export class AdtoSdk {
         } catch {
           // A 2xx without a body: still sent.
         }
+        // The connection works again: an install that had no connection is
+        // tried now (a server's refusal keeps its back-off).
+        if (!this.lastInstallId) void this.retryInstall(true);
         return 'sent';
       }
       if (shouldDropEventBatch(res.status)) {
@@ -1651,13 +1863,16 @@ export class AdtoSdk {
     return trackNavigation(ref, (name, params) => this.trackScreenView(name, params), options);
   }
 
-  /** Send up to 100 queued events now. */
+  /** Send up to 100 queued events now. Before the install is registered,
+   *  the batch first waits, at most 45 s, for an install try that is in
+   *  flight or due, so it can carry the install id. */
   async flush(): Promise<void> {
     this.ensureInitialized();
     await this.eventQueue.flush();
   }
 
-  /** Flush, then forget the customer id. */
+  /** Flush (which can wait for an install try, as `flush` does), then
+   *  forget the customer id. */
   async logout(): Promise<void> {
     this.ensureInitialized();
     await this.eventQueue.flush();
@@ -1679,6 +1894,7 @@ export class AdtoSdk {
       this.consentGeneration++;
       this.parkedLinks = [];
       this.eventQueue.stop();
+      this.stopInstallRetries();
       return;
     }
     if (was) return;

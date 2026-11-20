@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { AdtoSdk } from '../src/Adto';
+import { type AdtoDependencies, AdtoSdk } from '../src/Adto';
 import type { HostEnvironment } from '../src/internal/environment';
 import { type NativeAdto, setNativeModuleForTest } from '../src/internal/native';
 import { memoryFiles } from '../src/internal/storage';
@@ -38,6 +38,7 @@ export class Harness {
     darkerSystemColors: async (): Promise<boolean | null> => false,
   };
   private urlHandler: ((e: { url: string }) => void) | null = null;
+  private readonly appStateHandlers = new Set<(state: string) => void>();
 
   constructor() {
     this.native = {
@@ -85,6 +86,17 @@ export class Harness {
     this.urlHandler?.({ url });
   }
 
+  /** Move the app to [state] ('active', 'background', …) as React Native's
+   *  AppState 'change' event would. */
+  appStateChange(state: string): void {
+    for (const handler of [...this.appStateHandlers]) handler(state);
+  }
+
+  /** How many AppState listeners are subscribed. */
+  get appStateListeners(): number {
+    return this.appStateHandlers.size;
+  }
+
   environment = (): HostEnvironment => ({
     os: this.os,
     isDev: this.isDev,
@@ -93,6 +105,12 @@ export class Harness {
       addEventListener: (_type, handler) => {
         this.urlHandler = handler;
         return { remove: () => (this.urlHandler = null) };
+      },
+    },
+    appState: {
+      addEventListener: (_type, handler) => {
+        this.appStateHandlers.add(handler);
+        return { remove: () => this.appStateHandlers.delete(handler) };
       },
     },
     screen: () => ({ width: '1080', height: '2424', density: '2.625' }),
@@ -136,8 +154,10 @@ export class Harness {
     } as unknown as Response;
   }) as unknown as typeof fetch;
 
-  sdk(): AdtoSdk {
-    return new AdtoSdk({ fetch: this.fetch, files: this.files, environment: this.environment, now: () => this.clock() });
+  /** A new SDK on the fakes; [overrides] replace its other dependencies
+   *  (the install retry waits, for one). */
+  sdk(overrides: AdtoDependencies = {}): AdtoSdk {
+    return new AdtoSdk({ fetch: this.fetch, files: this.files, environment: this.environment, now: () => this.clock(), ...overrides });
   }
 
   /** Let fire-and-forget work (click logs, opens, pings) reach the network. */

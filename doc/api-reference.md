@@ -59,8 +59,8 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 
 | Member | Signature | Notes |
 |---|---|---|
-| `initialize` | `initialize(config: AdtoConfig): Promise<void>` | Reads the SDK's state, registers the install on the first launch (once per install, retried on later launches), reports the link that opened the app and starts listening for links. A second call rejects; a failed call can be retried. |
-| `dispose` | `dispose(): Promise<void>` | Stops listening and flushes once; queued events stay on disk. |
+| `initialize` | `initialize(config: AdtoConfig): Promise<void>` | Reads the SDK's state, registers the install on the first launch (once per install), reports the link that opened the app and starts listening for links. Resolves after the cold-start link and, on the first launch, the install registration's first try. One that fails is tried again later in the session (after a wait, 30 s and then longer; after a failed connection also when the app comes back to the foreground or once a queued event goes through, while a server's 5xx, 408 or 429 keeps the waits and a longer `Retry-After`) and on later launches, until the install is 14 days old; a retry says why the try before it failed, in `previous_error`. A second call rejects; a failed call can be retried. |
+| `dispose` | `dispose(): Promise<void>` | Stops listening and the install retries, and flushes once (which can wait for an install try, as `flush` does); queued events stay on disk. |
 | `diagnostics` | `diagnostics(): Promise<AdtoDiagnostics>` | Compares this build with the dashboard's record: bundle ID or package, the iOS URL scheme in `CFBundleURLTypes`, Android App Links verification of each link host, the key's environment. Never blocks the SDK. |
 
 ## Links that open the app
@@ -70,7 +70,7 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 | `onLinkClick` | `onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription` | Every AdTo link that opens the app; the cold-start link once per process. Subscribe before `initialize` to receive the cold-start link. |
 | `getInitialLink` | `getInitialLink(): Promise<AdtoLinkClick \| null>` | The cold-start link, processed once per process; null after a relaunch from the Android recents screen. |
 | `handleUrl` | `handleUrl(url: string): Promise<AdtoLinkClick \| null>` | An AdTo link tapped inside the app (a chat message, a push): reported as an open, not a click, and emitted once. Null when the URL is not an AdTo link or is an auth callback. |
-| `onAppInstalled` | `onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription` | The install verdict on the first launch, again when a late signal upgrades it. A late subscriber gets the current verdict at once. |
+| `onAppInstalled` | `onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription` | The install verdict on the first launch (later, when its first try failed and a retry went through), again when a late signal upgrades it. A late subscriber gets the current verdict at once. |
 | `currentAppInstall` | `readonly currentAppInstall: AdtoAppInstallResponse \| null` | The verdict this process received. |
 | `getAttributionData` | `getAttributionData(): Promise<AdtoAppInstallResponse \| null>` | The verdict this process received, else pulled from the server by device id (device tier) or install id. Null when the server knows no install for this device. |
 | `willShowPasteboardPrompt` | `willShowPasteboardPrompt(options?: { collect?: AdtoCollection[] }): Promise<boolean>` | Whether this launch's pasteboard read would show the iOS 16+ paste alert, so the app can explain it first. Callable before `initialize`. Always false on Android. |
@@ -106,8 +106,8 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 | `trackEvent` | `trackEvent(eventName: string, data?: object): Promise<void>` | A custom event; `data` becomes its metadata. |
 | `trackScreenView` | `trackScreenView(name: string, params?: Record<string, unknown>): Promise<void>` | A screen the app showed, outside every event total; the dashboard lists the screens people reached after a link opened the app, and each customer's and install's app sessions with their screens. The name is cut to 200 characters (an empty one sends nothing); `params` keeps strings (cut to 256), finite numbers and booleans. Carries the previous screen reported. |
 | `trackNavigation` | `trackNavigation(ref: NavigationRefLike \| null \| undefined, options?: ScreenTrackingOptions): AdtoSubscription` | Reports every screen a React Navigation or Expo Router container shows: after 350 ms on top (`debounceMs`), once per screen in a row, by route name (`nameOf`), with only the params `captureParams` names. |
-| `flush` | `flush(): Promise<void>` | Sends up to 100 queued events now (otherwise at 20 events or every 30 s). |
-| `logout` | `logout(): Promise<void>` | Flushes, then forgets the customer id. |
+| `flush` | `flush(): Promise<void>` | Sends up to 100 queued events now (otherwise at 20 events or every 30 s). Before the install is registered, the batch first waits, at most 45 seconds, for an install try that is in flight or due, so it can carry the install id. |
+| `logout` | `logout(): Promise<void>` | Flushes (which can wait for an install try, as `flush` does), then forgets the customer id. |
 | `setEnabled` | `setEnabled(enabled: boolean): Promise<void>` | Collection consent, persisted; until the app first calls it, `AdtoConfig.enabled` decides. `false`: no request of the SDK's own and no pasteboard read; events wait on the device (up to seven days), a link's click and open wait in memory, links still reach `onLinkClick` without `linkResolution`. `true`: the held events, the install registration if it never ran, and the held link reports go out. A `false` in between drops the held link reports, not the events. The app's own calls (`createLink`, `resolveLink`, …) are not affected. |
 | `isEnabled` | `isEnabled(): Promise<boolean>` | The stored choice, else `AdtoConfig.enabled`. |
 

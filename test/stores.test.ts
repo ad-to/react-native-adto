@@ -1,5 +1,5 @@
 import { EventQueue, EVENT_TTL_MS } from '../src/internal/eventQueue';
-import { INSTALL_FILE, InstallStateStore, MAX_ATTEMPTS, PENDING_CLAIM_TTL_MS } from '../src/internal/installState';
+import { INSTALL_FILE, InstallStateStore, MAX_AGE_MS, PENDING_CLAIM_TTL_MS } from '../src/internal/installState';
 import { setNativeModuleForTest } from '../src/internal/native';
 import { SdkConfigStore } from '../src/internal/sdkConfigStore';
 import { SdkStateStore } from '../src/internal/sdkState';
@@ -46,16 +46,73 @@ describe('the install sentinel', () => {
     expect(fresh.state.attempt).toBe(1);
   });
 
-  it(`gives up after ${MAX_ATTEMPTS} attempts`, async () => {
+  it('a claim younger than the claim window is in flight; an older one never finished, and its retry says so', async () => {
     const files = memoryFiles();
-    let t = 0;
-    for (let i = 0; i < MAX_ATTEMPTS; i++) {
-      const s = new InstallStateStore(files);
-      const d = await s.begin(1, new Date((t += 2 * PENDING_CLAIM_TTL_MS)));
-      expect(d.kind).toBe('start');
-      await s.markFailed('no');
+    const t0 = Date.UTC(2026, 9, 12, 10, 0);
+    await new InstallStateStore(files).begin(1, new Date(t0));
+    expect((await new InstallStateStore(files).begin(1, new Date(t0 + 30_000))).kind).toBe('inFlight');
+    // The longest try (reads, two posts, a back-off) ends within a minute:
+    // a claim two minutes old belongs to an app that was closed.
+    const retried = await new InstallStateStore(files).begin(1, new Date(t0 + 2 * 60_000));
+    expect(retried).toMatchObject({ kind: 'start', state: { attempt: 2, lastError: 'interrupted' } });
+  });
+
+  it('failed tries are retried however many there are, until the install is 14 days old', async () => {
+    const files = memoryFiles();
+    const t0 = Date.UTC(2026, 9, 12, 10, 0);
+    const hours = (n: number) => new Date(t0 + n * 3_600_000);
+    let store = new InstallStateStore(files);
+    await store.begin(1, new Date(t0));
+    for (let i = 2; i <= 30; i++) {
+      await store.markFailed('timeout', hours(i));
+      store = new InstallStateStore(files);
+      const d = await store.begin(1, hours(i));
+      expect([i, d.kind, d.state.attempt]).toEqual([i, 'start', i]);
     }
-    expect((await new InstallStateStore(files).begin(1, new Date((t += 2 * PENDING_CLAIM_TTL_MS)))).kind).toBe('abandoned');
+    await store.markFailed('timeout', hours(31));
+    expect((await new InstallStateStore(files).begin(1, new Date(t0 + MAX_AGE_MS + 60_000))).kind).toBe('abandoned');
+    expect(JSON.parse(files.files.get(INSTALL_FILE)!).status).toBe('abandoned');
+    expect((await new InstallStateStore(files).begin(1, new Date(t0 + MAX_AGE_MS + 24 * 3_600_000))).kind).toBe('abandoned');
+  });
+
+  /** What an older SDK left after ten failed launches. */
+  const abandonedSince = (createdAt: Date) =>
+    memoryFiles({
+      [INSTALL_FILE]: JSON.stringify({
+        v: 2,
+        status: 'abandoned',
+        install_attempt_id: '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+        attempt: 10,
+        created_at: createdAt.toISOString(),
+        last_error: 'AdtoError: Failed to log app install: request timed out',
+        referrer_claimed: false,
+        referrer_launches: 0,
+        asa_claimed: false,
+        plugin_version: '1.0.0',
+      }),
+    });
+  const DAY = 24 * 3_600_000;
+
+  it('an install an older SDK gave up on after ten tries is retried while it is younger than 14 days', async () => {
+    const now = new Date(Date.UTC(2026, 10, 20, 9, 0));
+    const d = await new InstallStateStore(abandonedSince(new Date(now.getTime() - 2 * DAY))).begin(1, now);
+    expect(d).toMatchObject({
+      kind: 'start',
+      // The same idempotency key, and the older SDK's reason for the next try to report.
+      state: {
+        attempt: 11,
+        installAttemptId: '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+        lastError: 'AdtoError: Failed to log app install: request timed out',
+      },
+    });
+  });
+
+  it('an install given up on more than 14 days after it began stays given up', async () => {
+    const now = new Date(Date.UTC(2026, 10, 20, 9, 0));
+    const files = abandonedSince(new Date(now.getTime() - 20 * DAY));
+    const before = files.files.get(INSTALL_FILE);
+    expect((await new InstallStateStore(files).begin(1, now)).kind).toBe('abandoned');
+    expect(files.files.get(INSTALL_FILE)).toBe(before);
   });
 
   it('a corrupt file is no sentinel; recovery names the lost id once', async () => {

@@ -40,3 +40,22 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   read beside them already waits (`installReferrerTimeoutMs`, 5 s by default) where they had
   1.5 s. On real installs of the Flutter SDK, which shared the limit, about 2 % of Android
   installs timed out on a slow first launch and arrived with no device id and no model.
+- **An install that fails at the first launch is tried again in the same session**, after 30
+  seconds and then longer waits (the last, 10 minutes, repeats). After a failed connection (no
+  network, a timeout) it is also tried at once when the app comes back to the foreground or a
+  queued event goes through; a server that answered with a 5xx, 408 or 429 keeps the waits, and a
+  longer `Retry-After`, so waiting phones never hammer it. A refusal the same request would meet
+  again (any other 4xx) waits for the next launch. Later launches keep trying until the install is
+  14 days old, however many tries that takes; another try's claim holds a relaunch off for 90
+  seconds, and a retry in the same session reuses the first-launch pasteboard read. On real
+  installs of the Flutter SDK, which tried again only at the next launch while `identify` and
+  events went through on their own queue, about 1.5 % of one app's customers had no install.
+- **An event batch with no install id waits for the install**: before the install is registered,
+  a batch first waits, at most 45 seconds, for an install try that is in flight or due, so
+  `identify` carries the install id. `flush()`, `logout()` and `dispose()` can take that long in
+  that case.
+- **`previous_error` on a retried install registration**: why the try before it failed —
+  `timeout`, `dns`, `tls`, `connection`, `http_<status>` with the server's error code
+  (`http_401:stale_timestamp`), `interrupted` (the app was closed first) or `other`. A short word,
+  never an error's text. React Native's `fetch` names no cause for a failed request, so a launch
+  without a connection reports `connection`.

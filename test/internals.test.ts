@@ -246,6 +246,12 @@ describe('the React Native display reads', () => {
     expect(environment({ Appearance: { getColorScheme: () => undefined } }).colorScheme()).toBeNull();
   });
 
+  it("the app's foreground state from AppState, none without it", () => {
+    const appState = { addEventListener: () => ({ remove: () => undefined }) };
+    expect(environment({ AppState: appState }).appState).toBe(appState);
+    expect(environment({}).appState).toBeNull();
+  });
+
   it("each accessibility setting from AccessibilityInfo's own query", async () => {
     const env = environment({
       AccessibilityInfo: { isReduceMotionEnabled: async () => true, isDarkerSystemColorsEnabled: async () => false },
