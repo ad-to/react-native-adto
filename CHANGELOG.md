@@ -59,3 +59,8 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   (`http_401:stale_timestamp`), `interrupted` (the app was closed first) or `other`. A short word,
   never an error's text. React Native's `fetch` names no cause for a failed request, so a launch
   without a connection reports `connection`.
+- **An app open on a later launch carries the device id**, read the way the daily ping reads it,
+  and left out when `collect` turns the device tier off. It came from a copy that only the first
+  launch's install registration filled, or a click report that ran first, so an in-app link
+  (`handleUrl`) on a later launch sent the open with its install id but no device id. On real
+  installs of the Flutter SDK, which had the same gap, 27 of 38 opens arrived with no device id.

@@ -209,6 +209,38 @@ describe('links that open the app', () => {
     expect(await sdk.handleUrl('https://example.com/article')).toBeNull();
     expect(await sdk.handleUrl('not a url')).toBeNull();
   });
+
+  it('an in-app link on a later launch sends the device id with the open', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    h.requests = [];
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    // No click is logged for an in-app link, so nothing else reads the id first.
+    await sdk.handleUrl('https://demo.adto.app/spring');
+    await h.settle();
+    expect(h.paths).not.toContain('POST /api/v1/app-installs');
+    const opens = h.bodies('/api/v1/app-opens');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).toMatchObject({ device_id: 'android-id-1', install_id: '00000002-0000-4000-8000-000000000000' });
+  });
+
+  it('an open on a later launch carries no device id when the device tier is off', async () => {
+    await sdk.initialize({ ...config, collect: [] });
+    await h.settle();
+    await sdk.dispose();
+    h.requests = [];
+    sdk = h.sdk();
+    await sdk.initialize({ ...config, collect: [] });
+    await h.settle();
+    await sdk.handleUrl('https://demo.adto.app/spring');
+    await h.settle();
+    const opens = h.bodies('/api/v1/app-opens');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]).not.toHaveProperty('device_id');
+  });
 });
 
 describe('events', () => {
