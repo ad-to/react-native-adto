@@ -9,7 +9,8 @@ import UIKit
  * Flutter SDK (tool/sync_shared.sh); this class maps the module's functions
  * onto them and adds what the Flutter SDK takes from its own plugins (app and
  * device info, connectivity) and the SDK's state files. Android-only reads
- * answer nil. UIKit reads run on the main queue.
+ * answer nil. UIKit reads run on the main queue, except the pasteboard read,
+ * which waits for the user's answer to the paste alert.
  */
 public class AdtoModule: Module {
   public func definition() -> ModuleDefinition {
@@ -23,7 +24,11 @@ public class AdtoModule: Module {
       AdtoDevice.attributionToken { promise.resolve($0) }
     }
     AsyncFunction("pasteboardHasUrl") { () -> Bool in AdtoDevice.pasteboardHasUrl() }.runOnQueue(.main)
-    AsyncFunction("readPasteboardUrl") { () -> String? in AdtoDevice.readPasteboardUrl() }.runOnQueue(.main)
+    // On iOS 16+ the read waits for the user to answer the paste alert and
+    // blocks its thread: on a background queue, so the app keeps drawing.
+    AsyncFunction("readPasteboardUrl") { (promise: Promise) in
+      AdtoDevice.readPasteboardUrl { promise.resolve($0) }
+    }
     AsyncFunction("clearPasteboard") { () -> Bool in AdtoDevice.clearPasteboard() }.runOnQueue(.main)
     AsyncFunction("pasteboardChangeCount") { () -> Int in AdtoDevice.pasteboardChangeCount() }.runOnQueue(.main)
     AsyncFunction("getUrlSchemes") { () -> [String] in AdtoDevice.urlSchemes() }
