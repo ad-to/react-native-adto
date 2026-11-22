@@ -1046,13 +1046,16 @@ export class AdtoSdk {
     const open = { slug, clickId, openedAt };
     const saved = this.sdkState.setLastOpen(open);
     const appVersion = (await guard(() => this.appInfo(), 3000))?.version ?? null;
+    // Read rather than cached: after the first launch the install step stops
+    // early and never caches the id, and most opens come later.
+    const deviceId = await this.deviceIdForTelemetry();
     const status = await this.post('/api/v1/app-opens', {
       ...(clickId ? { click_id: clickId } : {}),
       username,
       slug,
       app_version: appVersion,
       os: this.os,
-      ...(this.lastDeviceId ? { device_id: this.lastDeviceId } : {}),
+      ...(deviceId ? { device_id: deviceId } : {}),
       ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
     });
     if (status === 404 || status === 410) {
