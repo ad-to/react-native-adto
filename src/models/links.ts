@@ -61,6 +61,14 @@ export type AdtoLink = {
   iosTapToStore: boolean | null;
   mobileInterstitial: boolean | null;
   appendClickId: boolean | null;
+  /** Whether a tap's own query parameters (a share-time ref, an item id,
+   *  utm_*) are copied onto the link's web destinations; null is off (or the
+   *  template's value). */
+  forwardQuery: boolean | null;
+  /** Where the link was made: 'dashboard', 'api' (an account key), 'sdk' (an
+   *  SDK key) or 'mcp' (the MCP server); null for an older link whose origin
+   *  is unknown. */
+  createdVia: string | null;
   routingRules: AdtoRoutingRule[] | null;
   templateId: string | null;
   utmSource: string | null;
@@ -104,6 +112,8 @@ export function parseLink(j: Json): AdtoLink {
     iosTapToStore: bool(j, 'ios_tap_to_store'),
     mobileInterstitial: bool(j, 'mobile_interstitial'),
     appendClickId: bool(j, 'append_click_id'),
+    forwardQuery: bool(j, 'forward_query'),
+    createdVia: str(j, 'created_via'),
     routingRules: rules,
     templateId: str(j, 'template_id'),
     utmSource: str(j, 'utm_source'),

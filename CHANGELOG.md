@@ -18,7 +18,8 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
 - **Deferred install attribution**: one idempotent registration per install (persisted attempt
   id, bounded retries with `Retry-After`, a backup-excluded sentinel checked against the package's
   first-install time); the Play, Huawei, Samsung, Xiaomi and vivo referrers, Meta's on-device
-  referrer, the iOS pasteboard (domain-checked, cleared only after a credit) and Apple Search Ads;
+  referrer, the iOS pasteboard (domain-checked, cleared only after a credit, read off the main
+  thread so iOS's paste alert never freezes the app) and Apple Search Ads;
   late claims; `onAppInstalled`, `currentAppInstall`, `getAttributionData()` with the server's
   verdict (`matchSource`, `matchConfidence`, `routing`, `deepLink`, `clickParams`, fraud flags).
   The install carries the UTC offset in minutes and, with the device tier, the dark mode and
