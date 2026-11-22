@@ -78,6 +78,8 @@ describe('wire fixtures', () => {
       iosTapToStore: null,
       mobileInterstitial: null,
       appendClickId: null,
+      forwardQuery: null,
+      createdVia: 'api',
       routingRules: null,
       templateId: null,
       utmSource: null,
