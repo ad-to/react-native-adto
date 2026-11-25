@@ -1,14 +1,14 @@
 import type { AdtoError } from '../errors';
 import type { ParsedUri } from '../internal/uri';
 import { parseUri } from '../internal/uri';
-import { type Json, nonEmpty } from './json';
+import { isObject, type Json, nonEmpty } from './json';
 import type { AdtoLinkResolution } from './links';
 
 /**
  * The `adto_*` values of a click: per-share overrides on an AdTo link
  * (`?adto_campaign=spring&adto_deeplink=products/42`). After a deferred install
  * the server returns them on the verdict; on a warm open they are read from
- * the opened URL.
+ * the opened URL. `query` holds the URL's other parameters, the data a share adds.
  */
 export type AdtoClickParams = {
   /** `adto_deeplink`: the in-app route (`products/42`). On a warm open, the
@@ -19,6 +19,17 @@ export type AdtoClickParams = {
   adgroup: string | null;
   creative: string | null;
   tracker: string | null;
+  /**
+   * The tapped URL's own query parameters (`?product=camera&ref=u_1` gives
+   * `{ product: 'camera', ref: 'u_1' }`): data a share adds to a link, which
+   * survives the install. Without the `adto_*` and `utm_*` keys and AdTo's own
+   * markers (`_ch`, `_ipad`, `_ref`); the first value of a repeated key; at
+   * most 20 keys and 2 KB, a key over 64 or a value over 256 characters (or
+   * one with a control character) left out. Null when none is left. On a warm
+   * open it is read from the opened URL with the rules the server applies to
+   * a tap. Links should not carry personal data.
+   */
+  query: Readonly<Record<string, string>> | null;
 };
 
 /** The server's shape (`click_params` on the verdict). */
@@ -30,14 +41,59 @@ export function parseClickParams(j: Json): AdtoClickParams {
     adgroup: typeof j.adgroup === 'string' ? j.adgroup : null,
     creative: typeof j.creative === 'string' ? j.creative : null,
     tracker: typeof j.tracker === 'string' ? j.tracker : null,
+    query: stringMap(j.query),
   };
 }
 
-export function clickParamsToJson(p: AdtoClickParams): Json {
-  return { deep_link: p.deepLink, label: p.label, campaign: p.campaign, adgroup: p.adgroup, creative: p.creative, tracker: p.tracker };
+/** The string values of a JSON object; null when it has none. */
+function stringMap(v: unknown): Record<string, string> | null {
+  if (!isObject(v)) return null;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(v)) if (typeof value === 'string') out[key] = value;
+  return Object.keys(out).length ? out : null;
 }
 
-/** The `adto_*` values of an opened URL; null when it has none. */
+const MAX_QUERY_KEYS = 20;
+const MAX_QUERY_KEY = 64;
+const MAX_QUERY_VALUE = 256;
+const MAX_QUERY_BYTES = 2048;
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const ENGINE_QUERY_KEYS = new Set(['_ch', '_ipad', '_ref']);
+
+/** The server's reading of a tap's own parameters, so a warm open and a
+ *  deferred install give the app the same map. */
+function tapQuery(uri: ParsedUri): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  let n = 0;
+  let bytes = 2; // {}
+  for (const [key, values] of Object.entries(uri.queryParametersAll)) {
+    if (n >= MAX_QUERY_KEYS) break;
+    const k = key.toLowerCase();
+    if (!key || k.startsWith('adto_') || k.startsWith('utm_') || ENGINE_QUERY_KEYS.has(k)) continue;
+    const value = values[0] ?? '';
+    if (key.length > MAX_QUERY_KEY || value.length > MAX_QUERY_VALUE || CONTROL.test(key) || CONTROL.test(value)) continue;
+    const size = JSON.stringify(key).length + JSON.stringify(value).length + (n ? 2 : 1);
+    if (bytes + size > MAX_QUERY_BYTES) break;
+    out[key] = value;
+    bytes += size;
+    n++;
+  }
+  return n ? out : null;
+}
+
+export function clickParamsToJson(p: AdtoClickParams): Json {
+  return {
+    deep_link: p.deepLink,
+    label: p.label,
+    campaign: p.campaign,
+    adgroup: p.adgroup,
+    creative: p.creative,
+    tracker: p.tracker,
+    query: p.query,
+  };
+}
+
+/** The `adto_*` values and the own parameters (`query`) of an opened URL; null when it has neither. */
 export function clickParamsFromUri(uri: ParsedUri): AdtoClickParams | null {
   const q = (key: string): string | null => {
     const v = uri.queryParameters[`adto_${key}`]?.trim();
@@ -50,6 +106,7 @@ export function clickParamsFromUri(uri: ParsedUri): AdtoClickParams | null {
     adgroup: q('adgroup'),
     creative: q('creative'),
     tracker: q('tracker'),
+    query: tapQuery(uri),
   };
   return Object.values(p).some((v) => v != null) ? p : null;
 }
@@ -67,7 +124,7 @@ export type AdtoLinkClick = {
   linkResolution: AdtoLinkResolution | null;
   /** Tapped inside the app and passed to `handleUrl`. */
   inApp: boolean;
-  /** The `adto_*` values of `originalUrl`, or null. */
+  /** The `adto_*` values and the own parameters (`query`) of `originalUrl`, or null. */
   clickParams: AdtoClickParams | null;
   /** Every query parameter of `originalUrl` (the app reads its own keys here). */
   queryParameters: Readonly<Record<string, string>>;
