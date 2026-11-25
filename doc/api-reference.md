@@ -140,7 +140,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `clickParams` | `AdtoClickParams \| null` | The `adto_*` values and the own parameters (`query`) of `originalUrl`. |
 | `queryParameters` | `Record<string, string>` | Every query parameter of `originalUrl`, unfiltered. After a deferred install the app's own keys are in `clickParams.query`. |
 
-`AdtoClickParams`: `deepLink` (`adto_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`, and `query`: the URL's own parameters (`?product=camera&ref=u_1`), data a share adds to a link, there after the install too. `query` leaves out `adto_*`, `utm_*` and `_ch` / `_ipad` / `_ref`, takes the first value of a repeated key, keeps at most 20 keys and 2 KB, drops a key over 64 or a value over 256 characters, and is `null` when none is left; a warm open reads it from the opened URL with the server's rules.
+`AdtoClickParams`: `deepLink` (`adto_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`, and `query`: the URL's own parameters (`?product=camera&ref=u_1`), data a share adds to a link, there after the install too. `query` leaves out `adto_*`, `utm_*` and `_ch` / `_ipad` / `_ref`, takes a repeated key at its first valid value (the pairs in URL order), keeps at most 20 keys and 2 KB, drops a key over 64 or a value over 256 characters, and is `null` when none is left; a warm open reads it from the opened URL with the server's rules. On a `medium`-confidence install (`matched: false`) it is on `routing.clickParams` instead.
 
 `isResolved(click)`: whether the click resolved with no error.
 

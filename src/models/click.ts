@@ -1,6 +1,6 @@
 import type { AdtoError } from '../errors';
 import type { ParsedUri } from '../internal/uri';
-import { parseUri } from '../internal/uri';
+import { parseUri, queryPairs } from '../internal/uri';
 import { isObject, type Json, nonEmpty } from './json';
 import type { AdtoLinkResolution } from './links';
 
@@ -23,7 +23,7 @@ export type AdtoClickParams = {
    * The tapped URL's own query parameters (`?product=camera&ref=u_1` gives
    * `{ product: 'camera', ref: 'u_1' }`): data a share adds to a link, which
    * survives the install. Without the `adto_*` and `utm_*` keys and AdTo's own
-   * markers (`_ch`, `_ipad`, `_ref`); the first value of a repeated key; at
+   * markers (`_ch`, `_ipad`, `_ref`); a repeated key at its first valid value; at
    * most 20 keys and 2 KB, a key over 64 or a value over 256 characters (or
    * one with a control character) left out. Null when none is left. On a warm
    * open it is read from the opened URL with the rules the server applies to
@@ -60,25 +60,26 @@ const MAX_QUERY_BYTES = 2048;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const ENGINE_QUERY_KEYS = new Set(['_ch', '_ipad', '_ref']);
 
-/** The server's reading of a tap's own parameters, so a warm open and a
- *  deferred install give the app the same map. */
+/** The server's reading of a tap's own parameters (`readTapQuery`), so a warm
+ *  open and a deferred install give the app the same map. It walks the pairs
+ *  in URL order, as `URLSearchParams` does: a key is taken at its first valid
+ *  value, and the limits fall on the pairs as written. */
 function tapQuery(uri: ParsedUri): Record<string, string> | null {
   const out: Record<string, string> = {};
-  let n = 0;
+  const seen = new Set<string>();
   let bytes = 2; // {}
-  for (const [key, values] of Object.entries(uri.queryParametersAll)) {
-    if (n >= MAX_QUERY_KEYS) break;
+  for (const [key, value] of queryPairs(uri.query)) {
+    if (seen.size >= MAX_QUERY_KEYS) break;
     const k = key.toLowerCase();
-    if (!key || k.startsWith('adto_') || k.startsWith('utm_') || ENGINE_QUERY_KEYS.has(k)) continue;
-    const value = values[0] ?? '';
+    if (!key || k.startsWith('adto_') || k.startsWith('utm_') || ENGINE_QUERY_KEYS.has(k) || seen.has(key)) continue;
     if (key.length > MAX_QUERY_KEY || value.length > MAX_QUERY_VALUE || CONTROL.test(key) || CONTROL.test(value)) continue;
-    const size = JSON.stringify(key).length + JSON.stringify(value).length + (n ? 2 : 1);
+    const size = JSON.stringify(key).length + JSON.stringify(value).length + (seen.size ? 2 : 1);
     if (bytes + size > MAX_QUERY_BYTES) break;
     out[key] = value;
+    seen.add(key);
     bytes += size;
-    n++;
   }
-  return n ? out : null;
+  return seen.size ? out : null;
 }
 
 export function clickParamsToJson(p: AdtoClickParams): Json {

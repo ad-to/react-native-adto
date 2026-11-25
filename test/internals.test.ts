@@ -296,6 +296,42 @@ describe('click params of an opened URL', () => {
   });
 });
 
+describe("an opened URL's own parameters, read as the server reads a tap", () => {
+  const v = 'v'.repeat(257);
+
+  it('a repeated key takes its first valid value', () => {
+    expect(clickParamsFromUri(uri(`https://demo.adto.app/shop?ref=${v}&ref=good&tab=%01&tab=ok`))?.query).toEqual({
+      ref: 'good',
+      tab: 'ok',
+    });
+  });
+
+  it('applies the key limit in URL order, numeric keys included', () => {
+    const middle = Array.from({ length: 19 }, (_, i) => `k${i}=v${i}`).join('&');
+    const q = clickParamsFromUri(uri(`https://demo.adto.app/shop?a=${v}&${middle}&a=ok&last=1&7=x`))!.query!;
+    expect(Object.keys(q)).toHaveLength(20);
+    expect(q.a).toBe('ok');
+    expect(q).not.toHaveProperty('last');
+    expect(q).not.toHaveProperty('7');
+  });
+
+  it('a numeric key at the end never displaces an earlier one', () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `k${i}=v${i}`).join('&');
+    const q = clickParamsFromUri(uri(`https://demo.adto.app/shop?${twenty}&7=x`))!.query!;
+    expect(q).toHaveProperty('k19');
+    expect(q).not.toHaveProperty('7');
+  });
+
+  it('decodes like URLSearchParams: plus is a space, a bad escape stays', () => {
+    expect(clickParamsFromUri(uri('https://demo.adto.app/shop?q=a+b%20c&flag&&pct=100%25&raw=%zz'))?.query).toEqual({
+      q: 'a b c',
+      flag: '',
+      pct: '100%',
+      raw: '%zz',
+    });
+  });
+});
+
 describe('click params on the install verdict', () => {
   it('reads click_params.query on the verdict and its routing, and caches both', () => {
     const verdict = parseInstallResponse({
