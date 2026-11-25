@@ -8,7 +8,8 @@ import { noReferrer, pickWinner, readInstallReferrer, storeReferrerFrom } from '
 import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEventBatch } from '../src/internal/retryPolicy';
 import { screenParams } from '../src/internal/screenParams';
 import { parseUri } from '../src/internal/uri';
-import { clickParamsFromUri, makeLinkClick } from '../src/models/click';
+import { clickParamsFromUri, makeLinkClick, parseClickParams } from '../src/models/click';
+import { installResponseToJson, parseInstallResponse } from '../src/models/install';
 
 const uri = (s: string) => parseUri(s)!;
 
@@ -275,7 +276,90 @@ describe('click params of an opened URL', () => {
     });
     expect(click.clickParams).toMatchObject({ deepLink: 'products/42', campaign: 'spring', label: null });
     expect(click.queryParameters.productId).toBe('7');
-    expect(clickParamsFromUri(uri('https://demo.adto.app/s?utm_source=x'))).toBeNull();
+    expect(click.clickParams?.query).toEqual({ productId: '7' });
+    expect(clickParamsFromUri(uri('https://demo.adto.app/s?utm_source=x&_ch=1&_ref=y'))).toBeNull();
+    expect(clickParamsFromUri(uri('https://demo.adto.app/s'))).toBeNull();
+  });
+
+  it("the URL's own parameters alone make click params", () => {
+    const p = clickParamsFromUri(uri('https://demo.adto.app/shop?product=camera&color=red'));
+    expect(p?.deepLink).toBeNull();
+    expect(p?.query).toEqual({ product: 'camera', color: 'red' });
+  });
+
+  it("keeps the query within the server's limits", () => {
+    const many = Array.from({ length: 25 }, (_, i) => `k${i}=v${i}`).join('&');
+    const p = clickParamsFromUri(uri(`https://demo.adto.app/shop?${many}&${'x'.repeat(65)}=long_key&big=${'v'.repeat(257)}`));
+    expect(Object.keys(p!.query!)).toHaveLength(20);
+    expect(Object.keys(p!.query!)[0]).toBe('k0');
+    expect(clickParamsFromUri(uri('https://demo.adto.app/shop?a=1&a=2&empty=&Adto_x=1&UTM_y=2'))?.query).toEqual({ a: '1', empty: '' });
+  });
+});
+
+describe("an opened URL's own parameters, read as the server reads a tap", () => {
+  const v = 'v'.repeat(257);
+
+  it('a repeated key takes its first valid value', () => {
+    expect(clickParamsFromUri(uri(`https://demo.adto.app/shop?ref=${v}&ref=good&tab=%01&tab=ok`))?.query).toEqual({
+      ref: 'good',
+      tab: 'ok',
+    });
+  });
+
+  it('applies the key limit in URL order, numeric keys included', () => {
+    const middle = Array.from({ length: 19 }, (_, i) => `k${i}=v${i}`).join('&');
+    const q = clickParamsFromUri(uri(`https://demo.adto.app/shop?a=${v}&${middle}&a=ok&last=1&7=x`))!.query!;
+    expect(Object.keys(q)).toHaveLength(20);
+    expect(q.a).toBe('ok');
+    expect(q).not.toHaveProperty('last');
+    expect(q).not.toHaveProperty('7');
+  });
+
+  it('a numeric key at the end never displaces an earlier one', () => {
+    const twenty = Array.from({ length: 20 }, (_, i) => `k${i}=v${i}`).join('&');
+    const q = clickParamsFromUri(uri(`https://demo.adto.app/shop?${twenty}&7=x`))!.query!;
+    expect(q).toHaveProperty('k19');
+    expect(q).not.toHaveProperty('7');
+  });
+
+  it('decodes like URLSearchParams: plus is a space, a bad escape stays', () => {
+    expect(clickParamsFromUri(uri('https://demo.adto.app/shop?q=a+b%20c&flag&&pct=100%25&raw=%zz'))?.query).toEqual({
+      q: 'a b c',
+      flag: '',
+      pct: '100%',
+      raw: '%zz',
+    });
+  });
+});
+
+describe('click params on the install verdict', () => {
+  it('reads click_params.query on the verdict and its routing, and caches both', () => {
+    const verdict = parseInstallResponse({
+      matched: true,
+      type: 'non-organic',
+      slug: 'shop',
+      click_params: { deep_link: 'products/camera', query: { product: 'camera', color: 'red', n: 3 } },
+      routing: {
+        username: 'demo',
+        slug: 'shop',
+        deep_link: 'products/camera',
+        click_params: { deep_link: 'products/camera', query: { product: 'camera' } },
+        confidence: 'high',
+        clicked_at: '2026-11-20T09:00:00.000Z',
+      },
+    });
+    // A value that is not a string is not one the server sends; it is dropped.
+    expect(verdict.clickParams?.query).toEqual({ product: 'camera', color: 'red' });
+    expect(verdict.routing?.clickParams?.query).toEqual({ product: 'camera' });
+    const again = parseInstallResponse(installResponseToJson(verdict));
+    expect(again.clickParams?.query).toEqual({ product: 'camera', color: 'red' });
+    expect(again.routing?.clickParams?.query).toEqual({ product: 'camera' });
+  });
+
+  it('click_params without query (an older server) has a null query', () => {
+    expect(parseClickParams({ deep_link: 'x', query: null }).query).toBeNull();
+    expect(parseClickParams({ deep_link: 'x' }).query).toBeNull();
+    expect(parseClickParams({ query: {} }).query).toBeNull();
   });
 });
 

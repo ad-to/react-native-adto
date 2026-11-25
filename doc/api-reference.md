@@ -137,10 +137,10 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `error` | `AdtoError \| null` | Why it could not be processed. |
 | `linkResolution` | `AdtoLinkResolution \| null` | The link as the server describes it, when it resolved. |
 | `inApp` | `boolean` | Passed to `handleUrl`. |
-| `clickParams` | `AdtoClickParams \| null` | The `adto_*` values of `originalUrl`. |
-| `queryParameters` | `Record<string, string>` | Every query parameter of `originalUrl`, for the app's own keys. Only `adto_*` values survive a deferred install. |
+| `clickParams` | `AdtoClickParams \| null` | The `adto_*` values and the own parameters (`query`) of `originalUrl`. |
+| `queryParameters` | `Record<string, string>` | Every query parameter of `originalUrl`, unfiltered. After a deferred install the app's own keys are in `clickParams.query`. |
 
-`AdtoClickParams`: `deepLink` (`adto_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`.
+`AdtoClickParams`: `deepLink` (`adto_deeplink`: the in-app route; on a warm open the raw value), `label`, `campaign`, `adgroup`, `creative`, `tracker`, and `query`: the URL's own parameters (`?product=camera&ref=u_1`), data a share adds to a link, there after the install too. `query` leaves out `adto_*`, `utm_*` and `_ch` / `_ipad` / `_ref`, takes a repeated key at its first valid value (the pairs in URL order), keeps at most 20 keys and 2 KB, drops a key over 64 or a value over 256 characters, and is `null` when none is left; a warm open reads it from the opened URL with the server's rules. On a `medium`-confidence install (`matched: false`) it is on `routing.clickParams` instead.
 
 `isResolved(click)`: whether the click resolved with no error.
 
@@ -160,7 +160,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `clickedAt` | `Date \| null` | When the credited link was tapped. |
 | `link` | `AdtoAppInstallLink \| null` | `slug`, `target`, `url`, `createdAt`, `metadata` of a credited permanent link, and `referrerCustomerId`: the customer whose referral link brought the install, else null (set by the server from the link, never from the tapped URL). |
 | `customParameters` | `object \| null` | The permanent link's metadata. |
-| `clickParams` | `AdtoClickParams \| null` | The credited click's `adto_*` values. |
+| `clickParams` | `AdtoClickParams \| null` | The credited click's `adto_*` values and own parameters (`query`). |
 | `deepLink` | `string \| null` | The route to open. |
 | `routing` | `AdtoDeferredRoute \| null` | A medium-confidence candidate to route to without credit: `username`, `slug`, `deepLink`, `clickParams`, `confidence`, `clickedAt`. |
 | `fraudFlags` | `string[]` | Fraud rules the install tripped. |

@@ -47,6 +47,19 @@ function decode(component: string, plusIsSpace: boolean): string {
   }
 }
 
+/** The decoded `key=value` pairs of a raw query, in order, repeats kept: `+`
+ *  is a space, an empty pair (`&&`) is skipped and a bad escape stays as
+ *  written, as in `URLSearchParams`. */
+export function queryPairs(query: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const pair of query.split('&')) {
+    if (!pair) continue;
+    const eq = pair.indexOf('=');
+    out.push(eq < 0 ? [decode(pair, true), ''] : [decode(pair.slice(0, eq), true), decode(pair.slice(eq + 1), true)]);
+  }
+  return out;
+}
+
 /** Null when [input] is not a URI at all. */
 export function parseUri(input: string): ParsedUri | null {
   const raw = input.trim();
