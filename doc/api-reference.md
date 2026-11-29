@@ -169,7 +169,23 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `replayed` | `boolean` | The server returned the stored verdict of a retried registration. |
 | `claim`, `claimReason` | `string \| null` | A late claim's outcome (`upgraded`, …). |
 | `appleSearchAds` | `AdtoAppleSearchAds \| null` | `status` (`pending` until Apple answers), `attribution`, `campaignId`, `adGroupId`, `keywordId`, … |
+| `network` | `AdtoAdNetwork \| null` | The ad network that has the install; `null` while none was asked (Apple Ads is asked when the SDK sends the AdServices token). |
 | `lastOpen` | `AdtoAppOpen \| null` | The link that last re-opened the app: `username`, `slug`, `clickId`, `openedAt`. |
+
+`AdtoAdNetwork` says which ad network has the install, in one shape for every network: `status` is `'pending'` until every network asked has answered, then `'resolved'`, and `touch` is the ad behind the install when a network has it, else `null` (an AdTo link has the install, or nobody does). A network has it only when no AdTo link is credited (`matched` is false) and the install is not an app update; `matched` and `type` keep their meanings, so an install Apple Ads has reads `matched: false`, `type: 'organic'`. A credited link keeps the install whatever a network answers later, and a later claim that credits a link takes it from the network.
+
+`AdtoAdNetworkTouch`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `network` | `string` | `'apple_ads'` |
+| `kind` | `string` | `'click'` (the user tapped the ad) or `'view'` (the user saw it) |
+| `touchedAt` | `Date \| null` | When, as the network reports it; Apple sends a time only when the user allowed tracking |
+| `campaignId`, `adGroupId`, `adId` | `string \| null` | The network's ids as text (Apple's numbers). An ad group is an ad set on other networks, an ad a creative |
+| `campaignName`, `adGroupName` | `string \| null` | `null` until a network reports names; Apple sends none |
+| `claimId` | `string \| null` | The network's own id for its claim; none from Apple |
+
+`status`, `network` and `kind` are strings kept as sent, not closed unions: a later server adds networks and kinds, and this version parses them.
 
 ## App settings
 

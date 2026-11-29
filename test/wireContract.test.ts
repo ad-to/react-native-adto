@@ -18,6 +18,7 @@ describe('wire fixtures', () => {
       .sort();
     expect(files).toEqual([
       'attribution',
+      'attribution-network',
       'error',
       'install-verdict-matched',
       'install-verdict-organic',
@@ -46,6 +47,7 @@ describe('wire fixtures', () => {
     expect(r.link?.slug).toBe('promo');
     expect(r.link?.referrerCustomerId).toBeNull();
     expect(r.routing).toMatchObject({ slug: 'promo', confidence: 'guaranteed' });
+    expect(r.network).toBeNull();
   });
 
   it('an install through a referral link names the referrer', () => {
@@ -57,7 +59,7 @@ describe('wire fixtures', () => {
 
   it('an organic install verdict', () => {
     const r = parseInstallResponse(fixture('install-verdict-organic'));
-    expect(r).toMatchObject({ matched: false, type: 'organic', matchSource: null, routing: null, slug: null });
+    expect(r).toMatchObject({ matched: false, type: 'organic', matchSource: null, routing: null, slug: null, network: null });
     expect(r.installId).toBeTruthy();
   });
 
@@ -67,6 +69,30 @@ describe('wire fixtures', () => {
     const r = parseInstallResponse(json);
     expect(r.matched).toBe(true);
     expect(r.lastOpen).toBeNull();
+    expect(r.network).toBeNull();
+  });
+
+  it('an install Apple Ads has: no link credited, the ad in network', () => {
+    const json = fixture('attribution-network');
+    const r = parseInstallResponse(json);
+    expect(r).toMatchObject({ matched: false, type: 'organic' });
+    expect(r.appleSearchAds).toMatchObject({ status: 'resolved', attribution: true });
+    expect(r.network).toEqual({
+      status: 'resolved',
+      touch: {
+        network: 'apple_ads',
+        kind: 'click',
+        touchedAt: new Date('2026-10-08T17:17:00.000Z'),
+        campaignId: '542370539',
+        campaignName: null,
+        adGroupId: '542317095',
+        adGroupName: null,
+        adId: '542317136',
+        claimId: null,
+      },
+    });
+    // No field lost: the verdict writes back what the server sent.
+    expect(installResponseToJson(r).network).toEqual(json.network);
   });
 
   it('a permanent link', () => {

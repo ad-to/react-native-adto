@@ -16,7 +16,15 @@ export { AdtoError } from './errors';
 export type { AdtoErrorType } from './errors';
 export { isResolved } from './models/click';
 export type { AdtoClickParams, AdtoLinkClick } from './models/click';
-export type { AdtoAppInstallLink, AdtoAppInstallResponse, AdtoAppleSearchAds, AdtoAppOpen, AdtoDeferredRoute } from './models/install';
+export type {
+  AdtoAdNetwork,
+  AdtoAdNetworkTouch,
+  AdtoAppInstallLink,
+  AdtoAppInstallResponse,
+  AdtoAppleSearchAds,
+  AdtoAppOpen,
+  AdtoDeferredRoute,
+} from './models/install';
 export type { AdtoLink, AdtoLinkPage, AdtoLinkResolution, AdtoRoutingRule, AdtoTempLink } from './models/links';
 export type { AdtoDiagnostics, AdtoEnvironment, AdtoSdkConfig } from './models/sdkConfig';
 export type { NavigationRefLike, ScreenTrackingOptions } from './navigation';

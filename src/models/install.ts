@@ -1,5 +1,5 @@
 import { type AdtoClickParams, clickParamsToJson, parseClickParams } from './click';
-import { bool, date, int, isObject, type Json, obj, req, reqDate, str } from './json';
+import { bool, date, int, isObject, type Json, nonEmpty, obj, req, reqDate, str } from './json';
 
 /** The AdTo link that last opened the installed app. */
 export type AdtoAppOpen = { username: string; slug: string; clickId: string | null; openedAt: Date };
@@ -98,6 +98,89 @@ export function parseAppleSearchAds(j: Json): AdtoAppleSearchAds {
 }
 
 /**
+ * The ad an ad network says led to an install. The ids are strings in every
+ * network's shape (Apple's numbers as text) and match the network's own
+ * reports; the ad group is an ad set on other networks, the ad a creative.
+ */
+export type AdtoAdNetworkTouch = {
+  /** 'apple_ads'. Kept as sent, so a network a later server adds still parses. */
+  network: string;
+  /** 'click' (the user tapped the ad) or 'view' (the user saw it), kept as sent too. */
+  kind: string;
+  /** When, as the network reports it; null when it gives no time. Apple sends
+   *  one only when the user allowed tracking. */
+  touchedAt: Date | null;
+  campaignId: string | null;
+  /** Null until a network reports names; Apple sends none. */
+  campaignName: string | null;
+  adGroupId: string | null;
+  /** Null until a network reports names; Apple sends none. */
+  adGroupName: string | null;
+  adId: string | null;
+  /** The network's own id for its claim, when it has one (none from Apple). */
+  claimId: string | null;
+};
+
+/**
+ * Which ad network has an install, in one shape for every network. `status`
+ * is 'pending' until every network asked has answered, then 'resolved' (kept
+ * as sent). `touch` is the ad behind the install when a network has it; null
+ * when an AdTo link has the install, or nobody does. A credited link keeps the
+ * install whatever a network answers later, and a later claim that credits a
+ * link takes it from the network.
+ */
+export type AdtoAdNetwork = {
+  status: string;
+  touch: AdtoAdNetworkTouch | null;
+};
+
+export function parseAdNetworkTouch(j: Json): AdtoAdNetworkTouch {
+  // The ids are strings on the wire; a number is read as its text.
+  const id = (k: string) => {
+    const v = j[k];
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    return nonEmpty(j, k);
+  };
+  return {
+    network: str(j, 'network') ?? '',
+    kind: str(j, 'kind') ?? '',
+    touchedAt: date(j, 'touched_at'),
+    campaignId: id('campaign_id'),
+    campaignName: nonEmpty(j, 'campaign_name'),
+    adGroupId: id('ad_group_id'),
+    adGroupName: nonEmpty(j, 'ad_group_name'),
+    adId: id('ad_id'),
+    claimId: id('claim_id'),
+  };
+}
+
+export function parseAdNetwork(j: Json): AdtoAdNetwork {
+  const touch = obj(j, 'touch');
+  return { status: str(j, 'status') ?? 'pending', touch: touch ? parseAdNetworkTouch(touch) : null };
+}
+
+/** The server's shape: every field, null ones included. */
+function adNetworkToJson(n: AdtoAdNetwork): Json {
+  const t = n.touch;
+  return {
+    status: n.status,
+    touch: t
+      ? {
+          network: t.network,
+          kind: t.kind,
+          touched_at: t.touchedAt ? t.touchedAt.toISOString() : null,
+          campaign_id: t.campaignId,
+          campaign_name: t.campaignName,
+          ad_group_id: t.adGroupId,
+          ad_group_name: t.adGroupName,
+          ad_id: t.adId,
+          claim_id: t.claimId,
+        }
+      : null,
+  };
+}
+
+/**
  * The install verdict: whether an AdTo link is credited with the install,
  * how (`matchSource`, `matchConfidence`), where to route the user
  * (`deepLink`, `clickParams`, or `routing` at medium confidence), and the
@@ -135,7 +218,17 @@ export type AdtoAppInstallResponse = {
   /** Late claims: 'upgraded' | 'unchanged' | … */
   claim: string | null;
   claimReason: string | null;
+  /** Apple's own answer; `network` says whether Apple Ads has the install. */
   appleSearchAds: AdtoAppleSearchAds | null;
+  /**
+   * Which ad network has the install. Null while no network was asked about
+   * it; today the only one is Apple Ads, asked when the SDK sends the
+   * AdServices token. A network has the install only when no AdTo link is
+   * credited (`matched` is false) and it is not an app update; then `touch`
+   * names the ad. `matched` and `type` keep their meanings: an install Apple
+   * Ads has reads `matched: false`, `organic`.
+   */
+  network: AdtoAdNetwork | null;
 };
 
 export function parseInstallResponse(j: Json): AdtoAppInstallResponse {
@@ -145,6 +238,7 @@ export function parseInstallResponse(j: Json): AdtoAppInstallResponse {
   const link = obj(j, 'link');
   const routing = obj(j, 'routing');
   const asa = obj(j, 'apple_search_ads');
+  const network = obj(j, 'network');
   return {
     matched,
     type: str(j, 'type') ?? (matched ? 'non-organic' : 'organic'),
@@ -168,6 +262,7 @@ export function parseInstallResponse(j: Json): AdtoAppInstallResponse {
     claim: str(j, 'claim'),
     claimReason: str(j, 'claim_reason'),
     appleSearchAds: asa ? parseAppleSearchAds(asa) : null,
+    network: network ? parseAdNetwork(network) : null,
   };
 }
 
@@ -222,5 +317,6 @@ export function installResponseToJson(r: AdtoAppInstallResponse): Json {
   put('claim', r.claim);
   put('claim_reason', r.claimReason);
   if (r.appleSearchAds) out.apple_search_ads = { status: r.appleSearchAds.status, attribution: r.appleSearchAds.attribution };
+  if (r.network) out.network = adNetworkToJson(r.network);
   return out;
 }
