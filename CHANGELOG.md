@@ -37,6 +37,10 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
 - **Setup**: an Expo config plugin for Associated Domains, App Links intent filters and the URL
   scheme (idempotent, options checked), `diagnostics()` against the dashboard's record of the app,
   `AdtoPasteButton` (iOS 16+ `UIPasteControl`).
+- **Errors**: a network `AdtoError` keeps what the request failed with as `cause` (`fetch`'s
+  `TypeError` when the phone has no connection), so an app can tell a phone that is offline from
+  a fault worth reporting; `getAttributionData()` rejects with one when the request fails before
+  the server answers, and the verdict is unknown then, not organic.
 - **Documentation**: `doc/api-reference.md`, and `llms.txt` in the package for AI coding agents.
 - **Slow Android phones**: the device id and hardware reads get as long as the install referrer
   read beside them already waits (`installReferrerTimeoutMs`, 5 s by default) where they had

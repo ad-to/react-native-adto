@@ -1,5 +1,6 @@
 import { createHash, createHmac } from 'crypto';
 import type { AdtoSdk } from '../src/Adto';
+import { AdtoError } from '../src/errors';
 import type { AdtoLinkClick } from '../src/models/click';
 import type { AdtoAppInstallResponse } from '../src/models/install';
 import { INSTALL_FILE } from '../src/internal/installState';
@@ -533,6 +534,27 @@ describe('settings, diagnostics and identity', () => {
     const verdict = await sdk.getAttributionData();
     expect(verdict?.matched).toBe(true);
     expect(h.requests.find((r) => r.path === '/api/v1/attribution')?.query.get('device_id')).toBe('android-id-1');
+  });
+
+  it('getAttributionData without a connection fails with a network error that keeps what fetch rejected with', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    const offline = new TypeError('Network request failed');
+    h.answer = async (r) => {
+      if (r.path === '/api/v1/attribution') throw offline;
+      return undefined;
+    };
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    const error = await sdk.getAttributionData().then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(AdtoError);
+    expect((error as AdtoError).type).toBe('network');
+    expect((error as AdtoError).message).toBe('Network error: Network request failed');
+    expect((error as AdtoError).cause).toBe(offline);
   });
 
   it('createReferralLink accepts the existing link (200)', async () => {

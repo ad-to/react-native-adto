@@ -5,7 +5,10 @@ export type AdtoErrorType = 'api' | 'network' | 'configuration' | 'linkResolutio
  * Every error the SDK throws or reports. API errors carry the server's
  * envelope, `{"error": {"code", "message", "request_id", ...}}`: `code` is
  * stable (`invalid_request`, `conflict`, `rate_limited`, …), `requestId`
- * finds the request in the server's logs.
+ * finds the request in the server's logs. A network error keeps what the
+ * request failed with as `cause`: the error `fetch` rejected with, such as
+ * a `TypeError` when the phone has no connection (none when the SDK's own
+ * timeout ended the request).
  */
 export class AdtoError extends Error {
   readonly type: AdtoErrorType;
@@ -22,7 +25,13 @@ export class AdtoError extends Error {
   constructor(
     message: string,
     type: AdtoErrorType,
-    options: { statusCode?: number | null; code?: string | null; requestId?: string | null; details?: Record<string, unknown> | null } = {},
+    options: {
+      statusCode?: number | null;
+      code?: string | null;
+      requestId?: string | null;
+      details?: Record<string, unknown> | null;
+      cause?: unknown;
+    } = {},
   ) {
     super(message);
     this.name = 'AdtoError';
@@ -31,6 +40,7 @@ export class AdtoError extends Error {
     this.code = options.code ?? null;
     this.requestId = options.requestId ?? null;
     this.details = options.details ?? null;
+    if (options.cause !== undefined) this.cause = options.cause;
   }
 
   /**
@@ -63,8 +73,9 @@ export class AdtoError extends Error {
     });
   }
 
-  static network(message: string): AdtoError {
-    return new AdtoError(message, 'network');
+  /** A network error, with what the request failed with as its `cause`. */
+  static network(message: string, cause?: unknown): AdtoError {
+    return new AdtoError(message, 'network', { cause });
   }
 
   static configuration(message: string): AdtoError {
