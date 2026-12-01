@@ -206,6 +206,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `touchedAt` | `Date \| null` | When, as the network reports it; Apple sends a time only when the user allowed tracking, Meta always |
 | `campaignId`, `adGroupId`, `adId` | `string \| null` | The network's ids as text (Apple's numbers, Meta's 18-digit ids exactly). On Meta the campaign is the Ads Manager campaign, the ad group the ad set, the ad the ad |
 | `campaignName`, `adGroupName`, `adName` | `string \| null` | The names, when the network reports them: Meta does, Apple sends none (`null`) |
+| `publisher`, `placement` | `string \| null` | Where the ad ran and the place in it, when the network says: Meta's app (`'instagram'`, `'facebook'`, `'messenger'`, `'whatsapp'`, `'audience_network'`) and placement (`'instagram_reels'`, `'instagram_stories'`, `'status'`…); `null` from Apple |
 | `claimId` | `string \| null` | The network's own id for its claim; none from Apple or Meta |
 
 `status`, `network` and `kind` are strings kept as sent, not closed unions: a later server adds networks and kinds, and this version parses them.

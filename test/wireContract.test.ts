@@ -89,6 +89,8 @@ describe('wire fixtures', () => {
         adGroupName: null,
         adId: '542317136',
         adName: null,
+        publisher: null,
+        placement: null,
         claimId: null,
       },
     });

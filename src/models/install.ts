@@ -120,6 +120,11 @@ export type AdtoAdNetworkTouch = {
   adId: string | null;
   /** The ad's name, when the network reports one; Meta does, Apple sends none. */
   adName: string | null;
+  /** Where the ad ran, when the network says: Meta's app ('instagram', 'facebook',
+   *  'messenger', 'whatsapp', 'audience_network'); null from Apple. */
+  publisher: string | null;
+  /** The place in it, when the network says (Meta's 'instagram_reels', 'instagram_stories', 'status'…). */
+  placement: string | null;
   /** The network's own id for its claim, when it has one (none from Apple or Meta). */
   claimId: string | null;
 };
@@ -154,6 +159,8 @@ export function parseAdNetworkTouch(j: Json): AdtoAdNetworkTouch {
     adGroupName: nonEmpty(j, 'ad_group_name'),
     adId: id('ad_id'),
     adName: nonEmpty(j, 'ad_name'),
+    publisher: nonEmpty(j, 'publisher'),
+    placement: nonEmpty(j, 'placement'),
     claimId: id('claim_id'),
   };
 }
@@ -179,6 +186,8 @@ function adNetworkToJson(n: AdtoAdNetwork): Json {
           ad_group_name: t.adGroupName,
           ad_id: t.adId,
           ad_name: t.adName,
+          publisher: t.publisher,
+          placement: t.placement,
           claim_id: t.claimId,
         }
       : null,
