@@ -201,12 +201,12 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 
 | Field | Type | Meaning |
 |---|---|---|
-| `network` | `string` | `'apple_ads'` |
+| `network` | `string` | `'apple_ads'` or `'meta'` |
 | `kind` | `string` | `'click'` (the user tapped the ad) or `'view'` (the user saw it) |
-| `touchedAt` | `Date \| null` | When, as the network reports it; Apple sends a time only when the user allowed tracking |
-| `campaignId`, `adGroupId`, `adId` | `string \| null` | The network's ids as text (Apple's numbers). An ad group is an ad set on other networks, an ad a creative |
-| `campaignName`, `adGroupName` | `string \| null` | `null` until a network reports names; Apple sends none |
-| `claimId` | `string \| null` | The network's own id for its claim; none from Apple |
+| `touchedAt` | `Date \| null` | When, as the network reports it; Apple sends a time only when the user allowed tracking, Meta always |
+| `campaignId`, `adGroupId`, `adId` | `string \| null` | The network's ids as text (Apple's numbers, Meta's 18-digit ids exactly). On Meta the campaign is the Ads Manager campaign, the ad group the ad set, the ad the ad |
+| `campaignName`, `adGroupName`, `adName` | `string \| null` | The names, when the network reports them: Meta does, Apple sends none (`null`) |
+| `claimId` | `string \| null` | The network's own id for its claim; none from Apple or Meta |
 
 `status`, `network` and `kind` are strings kept as sent, not closed unions: a later server adds networks and kinds, and this version parses them.
 

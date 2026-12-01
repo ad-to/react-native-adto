@@ -99,11 +99,12 @@ export function parseAppleSearchAds(j: Json): AdtoAppleSearchAds {
 
 /**
  * The ad an ad network says led to an install. The ids are strings in every
- * network's shape (Apple's numbers as text) and match the network's own
- * reports; the ad group is an ad set on other networks, the ad a creative.
+ * network's shape (Apple's numbers as text, Meta's 18-digit ids exactly) and
+ * match the network's own reports; on Meta the campaign is the Ads Manager
+ * campaign, the ad group the ad set and the ad the ad.
  */
 export type AdtoAdNetworkTouch = {
-  /** 'apple_ads'. Kept as sent, so a network a later server adds still parses. */
+  /** 'apple_ads' or 'meta'. Kept as sent, so a network a later server adds still parses. */
   network: string;
   /** 'click' (the user tapped the ad) or 'view' (the user saw it), kept as sent too. */
   kind: string;
@@ -111,13 +112,15 @@ export type AdtoAdNetworkTouch = {
    *  one only when the user allowed tracking. */
   touchedAt: Date | null;
   campaignId: string | null;
-  /** Null until a network reports names; Apple sends none. */
+  /** Null until a network reports names; Meta does, Apple sends none. */
   campaignName: string | null;
   adGroupId: string | null;
-  /** Null until a network reports names; Apple sends none. */
+  /** Null until a network reports names; Meta does, Apple sends none. */
   adGroupName: string | null;
   adId: string | null;
-  /** The network's own id for its claim, when it has one (none from Apple). */
+  /** The ad's name, when the network reports one; Meta does, Apple sends none. */
+  adName: string | null;
+  /** The network's own id for its claim, when it has one (none from Apple or Meta). */
   claimId: string | null;
 };
 
@@ -150,6 +153,7 @@ export function parseAdNetworkTouch(j: Json): AdtoAdNetworkTouch {
     adGroupId: id('ad_group_id'),
     adGroupName: nonEmpty(j, 'ad_group_name'),
     adId: id('ad_id'),
+    adName: nonEmpty(j, 'ad_name'),
     claimId: id('claim_id'),
   };
 }
@@ -174,6 +178,7 @@ function adNetworkToJson(n: AdtoAdNetwork): Json {
           ad_group_id: t.adGroupId,
           ad_group_name: t.adGroupName,
           ad_id: t.adId,
+          ad_name: t.adName,
           claim_id: t.claimId,
         }
       : null,

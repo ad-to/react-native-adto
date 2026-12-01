@@ -48,6 +48,7 @@ describe('the ad network that has an install', () => {
         ad_group_id: 'as_1',
         ad_group_name: 'Lookalike',
         ad_id: 'cr_9',
+        ad_name: 'Creator video 3',
         claim_id: 'clm_1',
       },
     });
@@ -63,6 +64,7 @@ describe('the ad network that has an install', () => {
         adGroupId: 'as_1',
         adGroupName: 'Lookalike',
         adId: 'cr_9',
+        adName: 'Creator video 3',
         claimId: 'clm_1',
       },
     });
