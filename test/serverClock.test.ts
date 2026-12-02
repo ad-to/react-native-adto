@@ -1,6 +1,6 @@
 import type { AdtoSdk } from '../src/Adto';
 import { setNativeModuleForTest } from '../src/internal/native';
-import { ServerClock } from '../src/internal/serverClock';
+import { EVENT_CLOCK_GAP_KEY, OPEN_CLOCK_GAP_KEY, sendSigned, ServerClock } from '../src/internal/serverClock';
 import { config, Harness, type Sent } from './harness';
 
 /**
@@ -55,6 +55,121 @@ describe('ServerClock', () => {
     clock.observe({ get: (n: string) => (n === 'date' ? 'not a date' : 'r-1') });
     clock.observe({ get: () => null });
     expect(clock.offsetMs).toBe(0);
+  });
+});
+
+describe('sendSigned', () => {
+  const refusal = (clock: ServerClock) => {
+    clock.observe(headersOf(Date.now() + 3 * HOUR));
+    return { status: 401, text: '{"error":{"code":"stale_timestamp","message":"x","request_id":"r"}}' };
+  };
+
+  it('sends a clock refusal that told the time once more, with the time left', async () => {
+    const clock = new ServerClock(() => Date.now());
+    const sends: number[] = [];
+    let t = 0;
+    const answer = await sendSigned(
+      clock,
+      async (attempt, left) => {
+        sends.push(left);
+        t += 40;
+        return attempt === 0 ? refusal(clock) : { status: 200, text: '{}' };
+      },
+      { timeoutMs: 100, elapsedFrom: () => t },
+    );
+    expect(answer.status).toBe(200);
+    expect(sends).toEqual([100, 60]);
+  });
+
+  it('sends nothing more once the time is up', async () => {
+    const clock = new ServerClock(() => Date.now());
+    let t = 0;
+    let sends = 0;
+    const answer = await sendSigned(
+      clock,
+      async () => {
+        sends += 1;
+        t += 100;
+        return refusal(clock);
+      },
+      { timeoutMs: 100, elapsedFrom: () => t },
+    );
+    expect(answer.status).toBe(401);
+    expect(sends).toBe(1);
+  });
+
+  it('not when the caller no longer wants it (collection off)', async () => {
+    const clock = new ServerClock(() => Date.now());
+    let sends = 0;
+    await sendSigned(
+      clock,
+      async () => {
+        sends += 1;
+        return refusal(clock);
+      },
+      { timeoutMs: 1000, stillWanted: () => false },
+    );
+    expect(sends).toBe(1);
+  });
+
+  it('not another 401, and not a refusal that told no other time', async () => {
+    const clock = new ServerClock(() => Date.now());
+    let sends = 0;
+    const other = { status: 401, text: '{"error":{"code":"invalid_signature","message":"x","request_id":"r"}}' };
+    await sendSigned(
+      clock,
+      async () => {
+        sends += 1;
+        clock.observe(headersOf(Date.now() + 3 * HOUR));
+        return other;
+      },
+      { timeoutMs: 1000 },
+    );
+    expect(sends).toBe(1);
+    // The clock already knows the gap: a second refusal teaches nothing new.
+    await sendSigned(
+      clock,
+      async () => {
+        sends += 1;
+        return refusal(clock);
+      },
+      { timeoutMs: 1000 },
+    );
+    expect(sends).toBe(2);
+  });
+});
+
+describe('eventToSend', () => {
+  const at = '2026-12-01T21:00:00.000Z';
+  const clockWithGap = (gap: number) => {
+    const phone = Date.parse(at);
+    const clock = new ServerClock(() => phone);
+    clock.observe(headersOf(phone + gap));
+    return clock;
+  };
+
+  it('moves each time by the gap known when it was recorded', () => {
+    // Recorded while the phone clock was right; it was set three hours back since.
+    const sent = clockWithGap(3 * HOUR).eventToSend({
+      client_timestamp: at,
+      [EVENT_CLOCK_GAP_KEY]: 0,
+      open_at: at,
+      [OPEN_CLOCK_GAP_KEY]: HOUR,
+    });
+    expect(sent).toEqual({ client_timestamp: at, open_at: '2026-12-01T22:00:00.000Z' });
+  });
+
+  it('a time recorded before any answer moves by the gap known now', () => {
+    expect(clockWithGap(HOUR).eventToSend({ client_timestamp: at, open_at: at })).toEqual({
+      client_timestamp: '2026-12-01T22:00:00.000Z',
+      open_at: '2026-12-01T22:00:00.000Z',
+    });
+  });
+
+  it('while no answer told the time, the phone times go as they are', () => {
+    expect(new ServerClock(() => Date.parse(at)).eventToSend({ client_timestamp: at, [EVENT_CLOCK_GAP_KEY]: HOUR })).toEqual({
+      client_timestamp: at,
+    });
   });
 });
 
@@ -182,6 +297,59 @@ describe('a phone clock that is wrong', () => {
     await sdk.initialize(config);
     await h.settle();
     expect(h.requests.filter((r) => r.path === '/api/v1/app-opens')).toHaveLength(1);
+  });
+
+  it('a link open refused for the clock is not sent again once collection is off', async () => {
+    h.clock = () => Date.now() - 3 * HOUR;
+    let refused!: () => void;
+    const refusal = new Promise<void>((r) => (refused = r));
+    let release!: () => void;
+    const turnedOff = new Promise<void>((r) => (release = r));
+    h.answer = async (sent) => {
+      if (sent.path !== '/api/v1/app-opens') return undefined;
+      refused();
+      await turnedOff;
+      return {
+        status: 401,
+        body: '{"error":{"code":"stale_timestamp","message":"SDK request timestamp is stale or invalid","request_id":"r"}}',
+        headers: { date: new Date().toUTCString(), 'x-request-id': 'r-401' },
+      };
+    };
+    h.initialLink = 'https://demo.adto.app/spring';
+    await sdk.initialize(config);
+    await refusal;
+    await sdk.setEnabled(false);
+    release();
+    await h.settle();
+    expect(h.requests.filter((r) => r.path === '/api/v1/app-opens')).toHaveLength(1);
+  });
+
+  it('an event keeps the clock it was recorded on when the phone clock changes before it is sent', async () => {
+    h.serverClock = () => Date.now();
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.trackEvent('before_the_change');
+    // The phone clock is set three hours back; an answer tells it.
+    h.clock = () => Date.now() - 3 * HOUR;
+    await sdk.resolveLink('demo', 'spring');
+    await sdk.flush();
+    await h.settle();
+    const [event] = h.events();
+    expect(minutesOff(event.client_timestamp)).toBeLessThan(2);
+    expect(Object.keys(event).filter((k) => k.startsWith('_'))).toEqual([]);
+  });
+
+  it('the ping day saved is the server day its answer told', async () => {
+    const dayAhead = 24 * HOUR;
+    h.answer = async (sent) =>
+      sent.path === '/api/v1/device-ping'
+        ? { body: '{"ok":true}', headers: { date: new Date(Date.now() + dayAhead).toUTCString(), 'x-request-id': 'r-ping' } }
+        : undefined;
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.paths).toContain('POST /api/v1/device-ping');
+    const state = JSON.parse((await h.files.read('.adto_sdk_state.json')) ?? '{}');
+    expect(state.ping_day).toBe(new Date(Date.now() + dayAhead).toISOString().slice(0, 10));
   });
 
   it('an event batch refused for the clock waits for the next send', async () => {

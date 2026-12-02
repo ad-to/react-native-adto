@@ -40,7 +40,7 @@ import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEven
 import { MAX_SCREEN_NAME_LENGTH, screenParams, sliceChars } from './internal/screenParams';
 import { SdkConfigStore } from './internal/sdkConfigStore';
 import { SdkStateStore, validClickId } from './internal/sdkState';
-import { CLOCK_GAP_MIN_MS, ServerClock, shiftIso } from './internal/serverClock';
+import { EVENT_CLOCK_GAP_KEY, OPEN_CLOCK_GAP_KEY, sendSigned, ServerClock } from './internal/serverClock';
 import { sdkSignatureHeaders } from './internal/signature';
 import { defaultFiles, type StateFiles } from './internal/storage';
 import { type LinkRef, parseAdtoUrl } from './internal/urlParser';
@@ -114,16 +114,6 @@ const HTTP_TIMEOUT_MS = 30_000;
 
 /** An answer with its body read. */
 type Answer = { status: number; headers: { get(name: string): string | null }; text: string };
-
-/** The error code of an API error body, or null. */
-function errorCode(text: string): string | null {
-  try {
-    const code = (JSON.parse(text) as { error?: { code?: unknown } }).error?.code;
-    return typeof code === 'string' ? code : null;
-  } catch {
-    return null;
-  }
-}
 
 /** Auxiliary reads (network, UA, Meta IPC, launch info, install dates; the
  *  device id and hardware too, which on Android get the install referrer's
@@ -681,10 +671,10 @@ export class AdtoSdk {
   /**
    * One request with its answer read; network failures throw AdtoError.
    * Every API answer tells the server's time (ServerClock). A signed call the
-   * server refused for the phone's clock (stale_timestamp) is signed again
-   * on the server's time and sent once more: the refusal counted nothing.
-   * Not an event batch, whose event times must be on the clock it is signed
-   * on: the queue sends it again, on the new time.
+   * server refused for the phone's clock is signed again on the server's
+   * time and sent once more, within the same timeout and while [stillWanted]
+   * says so (sendSigned). Not an event batch, whose event times must be on
+   * the clock it is signed on: the queue sends it again, on the new time.
    */
   private async send(
     method: string,
@@ -693,16 +683,23 @@ export class AdtoSdk {
     headers: Record<string, string>,
     timeoutMs: number,
     failure: string,
+    stillWanted?: () => boolean,
   ): Promise<Answer> {
-    const answer = await this.sendOnce(method, path, rawBody, headers, timeoutMs, failure);
-    const sentTs = headers['x-adto-timestamp'];
-    if (answer.status !== 401 || sentTs == null || path === '/api/v1/events' || errorCode(answer.text) !== 'stale_timestamp') {
-      return answer;
-    }
-    const resigned = sdkSignatureHeaders(this.config!.apiKey, rawBody ?? '', this.serverClock.now());
-    // The answer told no other time: sending again would be refused again.
-    if (Math.abs(Number(resigned['x-adto-timestamp']) - Number(sentTs)) < CLOCK_GAP_MIN_MS / 1000) return answer;
-    return this.sendOnce(method, path, rawBody, { ...headers, ...resigned }, timeoutMs, failure);
+    const signed = 'x-adto-signature' in headers;
+    if (!signed || path === '/api/v1/events') return this.sendOnce(method, path, rawBody, headers, timeoutMs, failure);
+    return sendSigned(
+      this.serverClock,
+      (attempt, left) =>
+        this.sendOnce(
+          method,
+          path,
+          rawBody,
+          attempt === 0 ? headers : { ...headers, ...sdkSignatureHeaders(this.config!.apiKey, rawBody ?? '', this.serverClock.now()) },
+          left,
+          failure,
+        ),
+      { timeoutMs, stillWanted },
+    );
   }
 
   /** One raw request with a timeout, its answer read. */
@@ -775,11 +772,12 @@ export class AdtoSdk {
     });
   }
 
-  /** A signed fire-and-forget POST; the status, or null on a network failure. */
-  private async post(path: string, body: Json): Promise<number | null> {
+  /** A signed fire-and-forget POST; the status, or null on a network failure.
+   *  [stillWanted]: whether a send again after a clock refusal is still wanted. */
+  private async post(path: string, body: Json, stillWanted?: () => boolean): Promise<number | null> {
     try {
       const raw = JSON.stringify(body);
-      const res = await this.send('POST', path, raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, `POST ${path}`);
+      const res = await this.send('POST', path, raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, `POST ${path}`, stillWanted);
       return res.status;
     } catch {
       return null;
@@ -1079,11 +1077,18 @@ export class AdtoSdk {
       const linkParams: Record<string, string> = {};
       for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('adto_')) linkParams[k] = v;
       if (Object.keys(linkParams).length) body.link_params = linkParams;
-      const status = await this.post('/api/v1/clicks', body);
+      const status = await this.post('/api/v1/clicks', body, this.stillCollecting());
       this.log(status === 200 ? `Mobile click logged: ${slug}` : `Failed to log mobile click: ${status ?? 'network'}`);
     } catch (e) {
       this.log(`Error logging mobile click: ${String(e)}`);
     }
+  }
+
+  /** A report of the SDK's own, sent again after a clock refusal only while
+   *  collection is on and has not been turned off since. */
+  private stillCollecting(): () => boolean {
+    const generation = this.consentGeneration;
+    return () => this.sdkState.enabled && generation === this.consentGeneration;
   }
 
   /** POST /api/v1/app-opens: a link opened the installed app. */
@@ -1091,21 +1096,26 @@ export class AdtoSdk {
     if (!this.config || !this.sdkState.enabled) return;
     // Later events name this open, so a re-engagement is credited.
     const previous = this.sdkState.lastOpen;
-    const open = { slug, clickId, openedAt };
+    const open = { slug, clickId, openedAt, clockGapMs: this.serverClock.gapToRecordMs() };
+    const stillWanted = this.stillCollecting();
     const saved = this.sdkState.setLastOpen(open);
     const appVersion = (await guard(() => this.appInfo(), 3000))?.version ?? null;
     // Read rather than cached: after the first launch the install step stops
     // early and never caches the id, and most opens come later.
     const deviceId = await this.deviceIdForTelemetry();
-    const status = await this.post('/api/v1/app-opens', {
-      ...(clickId ? { click_id: clickId } : {}),
-      username,
-      slug,
-      app_version: appVersion,
-      os: this.os,
-      ...(deviceId ? { device_id: deviceId } : {}),
-      ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
-    });
+    const status = await this.post(
+      '/api/v1/app-opens',
+      {
+        ...(clickId ? { click_id: clickId } : {}),
+        username,
+        slug,
+        app_version: appVersion,
+        os: this.os,
+        ...(deviceId ? { device_id: deviceId } : {}),
+        ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
+      },
+      stillWanted,
+    );
     if (status === 404 || status === 410) {
       // Not an open the server counts; the earlier one stands.
       await saved;
@@ -1777,7 +1787,10 @@ export class AdtoSdk {
       ...(appVersion ? { app_version: appVersion } : {}),
       os: this.os,
     });
-    if (status != null && status >= 200 && status < 300) await this.sdkState.setPingDay(today);
+    // On the server's clock as this answer told it: the first answer of a
+    // launch can be this one.
+    if (status != null && status >= 200 && status < 300)
+      await this.sdkState.setPingDay(new Date(this.serverClock.now()).toISOString().slice(0, 10));
   }
 
   /** One batch to POST /api/v1/events. A 4xx other than 401/408/429 drops
@@ -1787,17 +1800,9 @@ export class AdtoSdk {
       await this.installBeforeEvents();
       const deviceId = await this.deviceIdForTelemetry();
       // The queue holds the phone's times; they go on the clock the batch is
-      // signed on (nothing awaited in between), or the server would move
-      // them by the gap a second time. The queued copies stay as they were.
-      const offset = this.serverClock.offsetMs;
-      const events =
-        offset === 0
-          ? batch
-          : batch.map((e) => ({
-              ...e,
-              client_timestamp: shiftIso(e.client_timestamp, offset),
-              ...('open_at' in e ? { open_at: shiftIso(e.open_at, offset) } : {}),
-            }));
+      // signed on (nothing awaited in between), each by the gap known when it
+      // was recorded, or the server would move them a second time.
+      const events = batch.map((e) => this.serverClock.eventToSend(e));
       const raw = JSON.stringify({
         ...(deviceId ? { device_id: deviceId } : {}),
         ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
@@ -1841,11 +1846,15 @@ export class AdtoSdk {
       ...event,
       ...(customerId != null && event.customer_id == null ? { customer_id: customerId } : {}),
       client_timestamp: new Date(this.deps.now()).toISOString(),
+      // The clock gap known now, so a send after the phone's clock changed
+      // moves this time by the gap it was taken with (never sent).
+      ...(this.serverClock.gapToRecordMs() != null ? { [EVENT_CLOCK_GAP_KEY]: this.serverClock.gapToRecordMs() } : {}),
       ...(lastOpen
         ? {
             open_slug: lastOpen.slug,
             ...(lastOpen.clickId ? { open_click_id: lastOpen.clickId } : {}),
             open_at: lastOpen.openedAt.toISOString(),
+            ...(lastOpen.clockGapMs != null ? { [OPEN_CLOCK_GAP_KEY]: lastOpen.clockGapMs } : {}),
           }
         : {}),
       session_id: this.sessionId,

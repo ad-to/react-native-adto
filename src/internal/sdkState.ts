@@ -1,7 +1,10 @@
 import type { StateFiles } from './storage';
 
 /** The AdTo link that last opened the app, stamped on later events. */
-export type LastOpen = { slug: string; clickId: string | null; openedAt: Date };
+/** The link that last opened the app. `openedAt` is on the phone's clock;
+ *  `clockGapMs` is the server's clock minus the phone's then (ServerClock),
+ *  null when no answer had told it yet. */
+export type LastOpen = { slug: string; clickId: string | null; openedAt: Date; clockGapMs?: number | null };
 
 /** A click id as the server writes it (`CLICK_ID_RE` in the server's util.ts),
  *  or null. A link's malformed `adto_click` is never kept or sent; the
@@ -58,7 +61,12 @@ export class SdkStateStore {
       const at = typeof open?.opened_at === 'string' ? Date.parse(open.opened_at) : NaN;
       this.lastOpen =
         open && typeof open.slug === 'string' && open.slug && Number.isFinite(at)
-          ? { slug: open.slug, clickId: validClickId(open.click_id), openedAt: new Date(at) }
+          ? {
+              slug: open.slug,
+              clickId: validClickId(open.click_id),
+              openedAt: new Date(at),
+              ...(typeof open.clock_gap_ms === 'number' && Number.isFinite(open.clock_gap_ms) ? { clockGapMs: open.clock_gap_ms } : {}),
+            }
           : null;
     } catch {
       // A corrupt file reads as no state.
@@ -120,6 +128,7 @@ export class SdkStateStore {
         slug: this.lastOpen.slug,
         ...(this.lastOpen.clickId ? { click_id: this.lastOpen.clickId } : {}),
         opened_at: this.lastOpen.openedAt.toISOString(),
+        ...(this.lastOpen.clockGapMs != null ? { clock_gap_ms: this.lastOpen.clockGapMs } : {}),
       };
     }
     try {
