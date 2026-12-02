@@ -87,7 +87,11 @@ export function refusedForClock(answer: SignedAnswer): boolean {
   }
 }
 
-const monotonicNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+/** A clock that only moves forward when the platform has one (React Native and Node do). */
+const monotonicNow = (): number => {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+};
 
 /**
  * One signed call. [send] signs as it sends (attempt 0, then 1), with the
