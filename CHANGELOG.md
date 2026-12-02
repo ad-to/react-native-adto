@@ -10,6 +10,10 @@ First release. react-native-adto is the React Native and Expo SDK for AdTo, the 
 deep-link and install-attribution service: the same contract as `flutter_adto`, held to the
 same golden fixtures, with the Flutter SDK's native readers shared as source.
 
+- **Wrong phone clocks**: a phone whose clock is a minute or more off signs its calls, and sends
+  its events' times, on the server's clock, learned from the `Date` header of the API's answers. A
+  call the server refused for the clock (`stale_timestamp`) is sent once more on it; link opens and
+  clicks from such phones are no longer lost.
 - **Opens**: `onLinkClick` and `getInitialLink()` for universal links, App Links, custom schemes
   (named by `adto_l`) and custom link domains; the cold-start link once per process, relaunches from
   the Android recents screen ignored, OAuth and social-login callbacks never reported or emitted.

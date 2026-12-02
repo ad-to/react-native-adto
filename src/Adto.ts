@@ -40,6 +40,7 @@ import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEven
 import { MAX_SCREEN_NAME_LENGTH, screenParams, sliceChars } from './internal/screenParams';
 import { SdkConfigStore } from './internal/sdkConfigStore';
 import { SdkStateStore, validClickId } from './internal/sdkState';
+import { CLOCK_GAP_MIN_MS, ServerClock, shiftIso } from './internal/serverClock';
 import { sdkSignatureHeaders } from './internal/signature';
 import { defaultFiles, type StateFiles } from './internal/storage';
 import { type LinkRef, parseAdtoUrl } from './internal/urlParser';
@@ -110,6 +111,20 @@ export type AdtoDependencies = {
 };
 
 const HTTP_TIMEOUT_MS = 30_000;
+
+/** An answer with its body read. */
+type Answer = { status: number; headers: { get(name: string): string | null }; text: string };
+
+/** The error code of an API error body, or null. */
+function errorCode(text: string): string | null {
+  try {
+    const code = (JSON.parse(text) as { error?: { code?: unknown } }).error?.code;
+    return typeof code === 'string' ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Auxiliary reads (network, UA, Meta IPC, launch info, install dates; the
  *  device id and hardware too, which on Android get the install referrer's
  *  longer wait): 1.5 s each, concurrently. */
@@ -216,6 +231,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  */
 export class AdtoSdk {
   private readonly deps: Required<AdtoDependencies>;
+  /** The server's time as the API's answers tell it: what calls are signed on. */
+  private readonly serverClock: ServerClock;
   private config: ResolvedConfig | null = null;
   private env: HostEnvironment | null = null;
   private initialized = false;
@@ -285,6 +302,7 @@ export class AdtoSdk {
     this.sdkState = new SdkStateStore(this.files);
     this.sdkConfig = new SdkConfigStore(this.files);
     this.eventQueue = new EventQueue(this.files, this.deps.now);
+    this.serverClock = new ServerClock(this.deps.now);
     this.pasteboard = new PasteboardGate(
       () => native.pasteboardChangeCount(),
       () => native.clearPasteboard(),
@@ -652,7 +670,7 @@ export class AdtoSdk {
       Authorization: `Bearer ${c.apiKey}`,
       // The SDK build, stored on installs, events and clicks.
       'x-adto-sdk': SDK_IDENTITY,
-      ...sdkSignatureHeaders(c.apiKey, rawBody, this.deps.now()),
+      ...sdkSignatureHeaders(c.apiKey, rawBody, this.serverClock.now()),
     };
   }
 
@@ -660,7 +678,14 @@ export class AdtoSdk {
     return `${SDK_IDENTITY} (${this.os})`;
   }
 
-  /** One raw request with a timeout; network failures throw AdtoError. */
+  /**
+   * One request with its answer read; network failures throw AdtoError.
+   * Every API answer tells the server's time (ServerClock). A signed call the
+   * server refused for the phone's clock (stale_timestamp) is signed again
+   * on the server's time and sent once more: the refusal counted nothing.
+   * Not an event batch, whose event times must be on the clock it is signed
+   * on: the queue sends it again, on the new time.
+   */
   private async send(
     method: string,
     path: string,
@@ -668,7 +693,27 @@ export class AdtoSdk {
     headers: Record<string, string>,
     timeoutMs: number,
     failure: string,
-  ): Promise<Response> {
+  ): Promise<Answer> {
+    const answer = await this.sendOnce(method, path, rawBody, headers, timeoutMs, failure);
+    const sentTs = headers['x-adto-timestamp'];
+    if (answer.status !== 401 || sentTs == null || path === '/api/v1/events' || errorCode(answer.text) !== 'stale_timestamp') {
+      return answer;
+    }
+    const resigned = sdkSignatureHeaders(this.config!.apiKey, rawBody ?? '', this.serverClock.now());
+    // The answer told no other time: sending again would be refused again.
+    if (Math.abs(Number(resigned['x-adto-timestamp']) - Number(sentTs)) < CLOCK_GAP_MIN_MS / 1000) return answer;
+    return this.sendOnce(method, path, rawBody, { ...headers, ...resigned }, timeoutMs, failure);
+  }
+
+  /** One raw request with a timeout, its answer read. */
+  private async sendOnce(
+    method: string,
+    path: string,
+    rawBody: string | null,
+    headers: Record<string, string>,
+    timeoutMs: number,
+    failure: string,
+  ): Promise<Answer> {
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeout = new Promise<never>((_, reject) => {
@@ -677,8 +722,9 @@ export class AdtoSdk {
         reject(AdtoError.network(`${failure}: request timed out`));
       }, timeoutMs);
     });
+    let res: Response;
     try {
-      return await Promise.race([
+      res = await Promise.race([
         this.deps.fetch(`${this.config!.baseUrl}${path}`, {
           method,
           headers: { ...headers, 'User-Agent': this.userAgent },
@@ -693,6 +739,9 @@ export class AdtoSdk {
     } finally {
       if (timer) clearTimeout(timer);
     }
+    this.serverClock.observe(res.headers);
+    const text = await res.text().catch(() => '');
+    return { status: res.status, headers: res.headers, text };
   }
 
   /** One v1 API call: JSON in and out, signed unless [auth] is false. A
@@ -707,7 +756,7 @@ export class AdtoSdk {
     const auth = opts.auth ?? true;
     const headers = auth ? this.authHeaders(raw, opts.body != null) : opts.body != null ? { 'Content-Type': 'application/json' } : {};
     const res = await this.send(method, path, opts.body == null ? null : raw, headers, opts.timeoutMs ?? HTTP_TIMEOUT_MS, opts.failure);
-    const text = await res.text().catch(() => '');
+    const text = res.text;
     if (res.status === (opts.expect ?? 200) || (opts.orStatus != null && res.status === opts.orStatus)) {
       if (!text) return null;
       try {
@@ -731,7 +780,6 @@ export class AdtoSdk {
     try {
       const raw = JSON.stringify(body);
       const res = await this.send('POST', path, raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, `POST ${path}`);
-      await res.text().catch(() => '');
       return res.status;
     } catch {
       return null;
@@ -1718,7 +1766,8 @@ export class AdtoSdk {
    *  one sent; the day is remembered once the server took it. */
   private async sendDevicePing(): Promise<void> {
     if (!this.sdkState.enabled) return;
-    const today = new Date(this.deps.now()).toISOString().slice(0, 10);
+    // The server's UTC day, which it keeps one row per device for.
+    const today = new Date(this.serverClock.now()).toISOString().slice(0, 10);
     if (this.sdkState.pingDay === today) return;
     const deviceId = await this.deviceIdForTelemetry();
     if (!deviceId) return;
@@ -1737,13 +1786,25 @@ export class AdtoSdk {
     try {
       await this.installBeforeEvents();
       const deviceId = await this.deviceIdForTelemetry();
+      // The queue holds the phone's times; they go on the clock the batch is
+      // signed on (nothing awaited in between), or the server would move
+      // them by the gap a second time. The queued copies stay as they were.
+      const offset = this.serverClock.offsetMs;
+      const events =
+        offset === 0
+          ? batch
+          : batch.map((e) => ({
+              ...e,
+              client_timestamp: shiftIso(e.client_timestamp, offset),
+              ...('open_at' in e ? { open_at: shiftIso(e.open_at, offset) } : {}),
+            }));
       const raw = JSON.stringify({
         ...(deviceId ? { device_id: deviceId } : {}),
         ...(this.lastInstallId ? { install_id: this.lastInstallId } : {}),
-        events: batch,
+        events,
       });
       const res = await this.send('POST', '/api/v1/events', raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, 'Failed to send events');
-      const text = await res.text().catch(() => '');
+      const text = res.text;
       if (res.status >= 200 && res.status < 300) {
         try {
           const result = JSON.parse(text) as Json;
