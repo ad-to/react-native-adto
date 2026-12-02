@@ -29,6 +29,9 @@ export class Harness {
   deviceId: string | null = 'android-id-1';
   /** The SDK's clock; a test replaces it to move time. */
   clock: () => number = () => Date.now();
+  /** The server's clock: when set, every answer carries its Date header
+   *  and an x-request-id, as the API's own answers do. */
+  serverClock: (() => number) | null = null;
   native: Partial<NativeAdto> = {};
   /** The display settings React Native reports; replace a read to vary it. */
   display = {
@@ -144,8 +147,11 @@ export class Harness {
           : url.pathname === '/api/v1/sdk-config'
             ? { status: 404, body: '{"error":{"code":"not_found","message":"no app","request_id":"r"}}' }
             : { body: '{"ok":true}' });
+    const fromServer = this.serverClock
+      ? { date: new Date(this.serverClock()).toUTCString(), 'x-request-id': `r-${this.requests.length}` }
+      : {};
     const replyHeaders = new Map(
-      Object.entries({ 'content-type': 'application/json', ...(reply.headers ?? {}) }).map(([k, v]) => [k.toLowerCase(), v]),
+      Object.entries({ 'content-type': 'application/json', ...fromServer, ...(reply.headers ?? {}) }).map(([k, v]) => [k.toLowerCase(), v]),
     );
     return {
       status: reply.status ?? 200,

@@ -138,7 +138,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 
 `NavigationRefLike` is structural: `addListener('state', callback)`, `getCurrentRoute()` and optionally `isReady()`, as React Navigation's and Expo Router's container refs have. The SDK depends on neither library. `ScreenTrackingOptions`: `debounceMs` (350), `captureParams` (none), `nameOf` (`route.name`; null skips the route).
 
-The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB dropped) and sends each once at least; every event carries a `client_event_id`, so a resent batch is stored once. Events also carry the customer id, the device clock, this process's session and the link that last opened the app.
+The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB dropped) and sends each once at least; every event carries a `client_event_id`, so a resent batch is stored once. Events also carry the customer id, the time on the device clock (on the server's clock when the phone's is a minute or more off, see below), this process's session and the link that last opened the app.
 
 ## Link models
 
@@ -241,6 +241,8 @@ type AdtoPasteButtonProps = {
 ## Package version
 
 `SDK_VERSION` is the package version. Every signed call sends `x-adto-sdk: react-native-adto/<version>`, which the server stores on installs, events and clicks.
+
+Signed calls carry the time they were made, which the server accepts within 30 minutes of its own. A phone whose clock is a minute or more off (a wrong time zone, a time set by hand) learns the server's time from the `Date` header of the API's answers and signs on it, and its events' times go on it too. A call the server refused for the clock (`stale_timestamp`) is sent once more on the server's time, within the call's own timeout, and a link report only while collection is on; an event batch waits for the queue's next send instead. Each event's times move by the gap known when it was recorded, so a clock changed before the send does not move them. The gap is not stored: each launch learns it again from its first answer.
 
 ## Link URLs, as the SDK reads them
 
