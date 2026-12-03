@@ -41,6 +41,7 @@ describe('wire fixtures', () => {
       username: 'acme',
       slug: 'promo',
       isReinstall: false,
+      countedAs: 'install',
     });
     expect(r.installId).toBeTruthy();
     expect(r.clickedAt).toBeInstanceOf(Date);
@@ -48,6 +49,16 @@ describe('wire fixtures', () => {
     expect(r.link?.referrerCustomerId).toBeNull();
     expect(r.routing).toMatchObject({ slug: 'promo', confidence: 'guaranteed' });
     expect(r.network).toBeNull();
+  });
+
+  it('countedAs says what the install counts as in the reports', () => {
+    // A reinstall after a long absence counts as a new install.
+    const r = parseInstallResponse({ ...fixture('install-verdict-organic'), is_reinstall: true, counted_as: 'install' });
+    expect(r).toMatchObject({ isReinstall: true, countedAs: 'install' });
+    expect(installResponseToJson(r).counted_as).toBe('install');
+    // A server that does not send the field yet.
+    const { counted_as: _unsent, ...older } = fixture('install-verdict-organic');
+    expect(parseInstallResponse(older).countedAs).toBeNull();
   });
 
   it('an install through a referral link names the referrer', () => {

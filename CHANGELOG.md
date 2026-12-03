@@ -27,7 +27,9 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   thread so iOS's paste alert never freezes the app) and Apple Search Ads;
   late claims; `onAppInstalled`, `currentAppInstall`, `getAttributionData()` with the server's
   verdict (`matchSource`, `matchConfidence`, `routing`, `deepLink`, `clickParams`, fraud flags,
-  and `network`: the ad network that has the install, such as Apple Ads, with its ad in `touch`).
+  `network`: the ad network that has the install, such as Apple Ads, with its ad in `touch`, and
+  `countedAs`: what the install counts as in AdTo's reports, where a reinstall after a long absence
+  is an `install`).
   The install carries the UTC offset in minutes and, with the device tier, the dark mode and
   reduce motion settings, and on iOS only the text size and Increase Contrast.
 - **Events**: `identify`, `trackConversion` (store transactions, refunds, StoreKit 2
