@@ -130,11 +130,17 @@ so `onAppInstalled` can also emit for the first time well after `initialize`.
 ### Events
 
 ```ts
-await Adto.identify({ customerId: user.id });          // the first one on a new install is the signup lead
+// Pass name, email and phone whenever the app has them; the first identify on a new install is the signup lead
+await Adto.identify({ customerId: user.id, name: user.name, email: user.email, phone: user.phone });
 await Adto.trackConversion({ revenue: 9.99, currency: 'USD', transactionId: purchase.id, store: 'app_store' });
 await Adto.trackEvent('level_up', { level: 3 });
 await Adto.trackScreenView('product', { id: 42 });     // outside every event total
 ```
+
+Pass `name`, `email` and `phone` whenever the app has them and leave out the ones it does not
+(never a placeholder such as `"N/A"`; `user.phone ?? undefined` when the field can be `null`).
+Call `identify` after sign-up, after every sign-in and at launch when a session is restored; an
+identical call is skipped.
 
 Events wait in a durable queue on the device and go out in batches; each carries the link that
 last opened the app, so the dashboard credits re-engagement. With React Navigation or Expo Router,
