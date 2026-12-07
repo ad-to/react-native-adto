@@ -72,7 +72,7 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 | `handleUrl` | `handleUrl(url: string): Promise<AdtoLinkClick \| null>` | An AdTo link tapped inside the app (a chat message, a push): reported as an open, not a click, and emitted once. Null when the URL is not an AdTo link or is an auth callback. |
 | `onAppInstalled` | `onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription` | The install verdict on the first launch (later, when its first try failed and a retry went through), again when a late signal upgrades it. A late subscriber gets the current verdict at once. |
 | `currentAppInstall` | `readonly currentAppInstall: AdtoAppInstallResponse \| null` | The verdict this process received. |
-| `getAttributionData` | `getAttributionData(): Promise<AdtoAppInstallResponse \| null>` | The verdict this process received, else pulled from the server by device id (device tier) or install id. Null when the server knows no install for this device. |
+| `getAttributionData` | `getAttributionData(): Promise<AdtoAppInstallResponse \| null>` | The verdict this process received, else pulled from the server by device id (device tier) or install id. Null when the server knows no install for this device. Rejects with an `AdtoError` of type `network` when the request fails before the server answers (no connection, the 30-second timeout): the verdict is unknown then, not organic, so ask again later. |
 | `willShowPasteboardPrompt` | `willShowPasteboardPrompt(options?: { collect?: AdtoCollection[] }): Promise<boolean>` | Whether this launch's pasteboard read would show the iOS 16+ paste alert, so the app can explain it first. Callable before `initialize`. Always false on Android. |
 
 `type AdtoSubscription = { remove(): void }`
@@ -198,7 +198,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 
 ## Errors
 
-`class AdtoError extends Error`: `message`, `type` (`'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown'`), `statusCode`, `code` (the server's stable reason, e.g. `invalid_request`, `conflict`, `rate_limited`), `requestId` (quote it when reporting a problem), `details` (every field of the server's error object, plus `retry_after_ms` when the server asked for a back-off).
+`class AdtoError extends Error`: `message`, `type` (`'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown'`), `statusCode`, `code` (the server's stable reason, e.g. `invalid_request`, `conflict`, `rate_limited`), `requestId` (quote it when reporting a problem), `details` (every field of the server's error object, plus `retry_after_ms` when the server asked for a back-off), `cause` (for a `network` error, what the request failed with: the error `fetch` rejected with, such as a `TypeError` when the phone has no connection; `undefined` when the SDK's own timeout ended the request, and for every other type).
 
 ## Components
 
