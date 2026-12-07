@@ -4,7 +4,7 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - unreleased
+## [1.0.0] - 2026-12-08
 
 First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
 deep-link and install-attribution service: the same contract as `flutter_adto`, held to the

@@ -42,7 +42,7 @@ cd example && npx expo prebuild && npx expo run:android   # or run:ios; a device
 - A defect fix starts with a failing test.
 - Comments, TSDoc and test names say what and why in words, without plan item ids (`P2.12`),
   decision or review ids: the typings and editor hovers show them to people who cannot look them up.
-- Pre-release: the public API may change without deprecations until the first npm release. Never
-  publish to npm without being asked.
+- The public API follows semantic versioning: a breaking change waits for the next major version.
+  Never publish to npm without being asked; RELEASING.md has the steps.
 
 Contributions are accepted under the repository's MIT license (inbound = outbound).

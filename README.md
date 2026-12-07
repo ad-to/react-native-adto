@@ -28,9 +28,6 @@ and is held to the same golden fixtures: the server's wire responses and the lin
 AdTo SDK runs. The native reads (store install referrers, the pasteboard, the paste button, the
 Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source.
 
-> [!NOTE]
-> Pre-release. Not on npm yet; the API may change until the first release.
-
 ## Requirements
 
 - Expo SDK 57 or React Native 0.86 with [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/)

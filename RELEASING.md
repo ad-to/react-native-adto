@@ -1,8 +1,6 @@
 # Releasing react-native-adto
 
-Not published yet, and nobody publishes it without being asked.
-
-When it comes:
+Nobody publishes it without being asked.
 
 1. Version in `package.json`, `src/version.ts` and `CHANGELOG.md`, together (`test/publicApi.test.ts`
    checks the first two agree).
