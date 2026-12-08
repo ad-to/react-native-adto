@@ -194,8 +194,10 @@ Good to know:
 
 When it can, AdTo uses exact signals instead of a guess:
 
-- **Android:** the store passes the tapped link to the app (the *install referrer*). Google
-  Play, Huawei AppGallery, Samsung Galaxy Store, Xiaomi GetApps and vivo work. Nothing to set up.
+- **Android:** Google Play passes the tapped link to the app (the *install referrer*). Nothing
+  to set up. The SDK also reads the Huawei, vivo, Samsung and Xiaomi store referrers (Samsung
+  and Xiaomi need their client library in the app), but none of those four stores is confirmed
+  to pass the link through yet.
 - **iOS:** the AdTo web page copies the link, and the app reads it on the first launch.
 - **Optional:** Meta install referrer (`fbAppId`) and Apple Search Ads.
 
