@@ -9,7 +9,7 @@
 *Deep links, deferred deep links and install attribution for React Native and Expo apps*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
-![Expo SDK 57](https://img.shields.io/badge/Expo-SDK%2057-000020?style=flat-square&logo=expo&logoColor=white)
+![Expo SDK 57 and 58](https://img.shields.io/badge/Expo-SDK%2057%20%7C%2058-000020?style=flat-square&logo=expo&logoColor=white)
 ![React Native 0.86](https://img.shields.io/badge/React%20Native-0.86-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
 ![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
@@ -30,7 +30,7 @@ Keychain device id) are the Flutter SDK's own Kotlin and Swift, shared as source
 
 ## Requirements
 
-- Expo SDK 57 or React Native 0.86 with [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/)
+- Expo SDK 57 or 58, or React Native 0.86 to 0.88 with [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/)
   (`npx install-expo-modules` in a bare app).
 - iOS 16.4+, Android 7+ (API 24).
 - A development build: the SDK has native code. In Expo Go it delivers links but registers no
