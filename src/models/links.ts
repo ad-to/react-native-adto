@@ -10,6 +10,14 @@ export type AdtoRoutingRule = {
   startsAt: Date | null;
   endsAt: Date | null;
   target: string | null;
+  /** Where an iPhone or iPad without the app goes on a tap this rule matches
+   *  (null: the link's own `iosRedirectUrl`). */
+  iosRedirectUrl: string | null;
+  /** Where an Android phone without the app goes on a tap this rule matches
+   *  (null: the link's own `androidRedirectUrl`). */
+  androidRedirectUrl: string | null;
+  /** @deprecated Always null: the server answers with `iosRedirectUrl` and
+   *  `androidRedirectUrl`, also for a rule it stored with one URL for both. */
   redirectUrl: string | null;
   fallbackUrl: string | null;
   iosDeepLinkPath: string | null;
@@ -25,6 +33,8 @@ export function parseRoutingRule(j: Json): AdtoRoutingRule {
     startsAt: date(j, 'starts_at'),
     endsAt: date(j, 'ends_at'),
     target: str(j, 'target'),
+    iosRedirectUrl: str(j, 'ios_redirect_url'),
+    androidRedirectUrl: str(j, 'android_redirect_url'),
     redirectUrl: str(j, 'redirect_url'),
     fallbackUrl: str(j, 'fallback_url'),
     iosDeepLinkPath: str(j, 'ios_deep_link_path'),
@@ -49,6 +59,12 @@ export type AdtoLink = {
   ogImageUrl: string | null;
   iosDeepLinkPath: string | null;
   androidDeepLinkPath: string | null;
+  /** Where an iPhone or iPad without the app goes (null: the App Store). */
+  iosRedirectUrl: string | null;
+  /** Where an Android phone without the app goes (null: the Play Store). */
+  androidRedirectUrl: string | null;
+  /** @deprecated Always null: the server answers with `iosRedirectUrl` and
+   *  `androidRedirectUrl` and keeps this key, empty, for older apps. */
   redirectUrl: string | null;
   fallbackUrl: string | null;
   label: string | null;
@@ -102,6 +118,8 @@ export function parseLink(j: Json): AdtoLink {
     ogImageUrl: str(j, 'og_image_url'),
     iosDeepLinkPath: str(j, 'ios_deep_link_path'),
     androidDeepLinkPath: str(j, 'android_deep_link_path'),
+    iosRedirectUrl: str(j, 'ios_redirect_url'),
+    androidRedirectUrl: str(j, 'android_redirect_url'),
     redirectUrl: str(j, 'redirect_url'),
     fallbackUrl: str(j, 'fallback_url'),
     label: str(j, 'label'),

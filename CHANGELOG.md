@@ -4,6 +4,23 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **A URL per platform for phones without the app.** `AdtoLinkFields` (`createLink`,
+  `updateLink`) takes `iosRedirectUrl` and `androidRedirectUrl`, and `AdtoLink` and
+  `AdtoRoutingRule` read them: an iPhone or iPad without the app goes to the first, an Android
+  phone to the second, and each platform left empty goes to its store. Needs the AdTo server
+  release that adds the two fields.
+
+### Deprecated
+
+- **`redirectUrl`**, the one URL both platforms shared. In `AdtoLinkFields` it still sends
+  `redirect_url`, which the server reads as both platforms' URL (a platform given its own URL in
+  the same call keeps it). `AdtoLink.redirectUrl` and `AdtoRoutingRule.redirectUrl` are always
+  `null` from that server release on; read the two new fields. It goes in the next major version.
+
 ## [1.0.0] - 2026-12-08
 
 First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
