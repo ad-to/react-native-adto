@@ -59,18 +59,17 @@ export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
 
-/** Link fields for create and update; on update an omitted field keeps its
- *  value and '' clears it. `iosRedirectUrl` and `androidRedirectUrl` are where
- *  an iPhone or iPad, and an Android phone, without the app go instead of the
- *  store; each platform uses its own. */
+/** Link fields for create and update. On update, '' clears a field and an
+ *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
+ *  value for each omitted platform URL. */
 export type AdtoLinkFields = {
   target?: string;
   metadata?: Json;
   iosDeepLinkPath?: string;
   androidDeepLinkPath?: string;
-  /** Where an iPhone or iPad without the app goes (omitted: the App Store). */
+  /** The link's custom destination for iOS visitors without the app. */
   iosRedirectUrl?: string;
-  /** Where an Android phone without the app goes (omitted: the Play Store). */
+  /** The link's custom destination for Android visitors without the app. */
   androidRedirectUrl?: string;
   /** @deprecated Use `iosRedirectUrl` and `androidRedirectUrl`. Still sent as
    *  `redirect_url`, which the server reads as both platforms' URL, except a

@@ -16,8 +16,8 @@ export type AdtoRoutingRule = {
   /** Where an Android phone without the app goes on a tap this rule matches
    *  (null: the link's own `androidRedirectUrl`). */
   androidRedirectUrl: string | null;
-  /** @deprecated Always null: the server answers with `iosRedirectUrl` and
-   *  `androidRedirectUrl`, also for a rule it stored with one URL for both. */
+  /** @deprecated Null from servers that return per-platform URLs, which omit
+   *  this key in rules. Older servers can return a shared URL here. */
   redirectUrl: string | null;
   fallbackUrl: string | null;
   iosDeepLinkPath: string | null;
@@ -59,12 +59,12 @@ export type AdtoLink = {
   ogImageUrl: string | null;
   iosDeepLinkPath: string | null;
   androidDeepLinkPath: string | null;
-  /** Where an iPhone or iPad without the app goes (null: the App Store). */
+  /** The link's iOS destination for visitors without the app, or null when unset. */
   iosRedirectUrl: string | null;
-  /** Where an Android phone without the app goes (null: the Play Store). */
+  /** The link's Android destination for visitors without the app, or null when unset. */
   androidRedirectUrl: string | null;
-  /** @deprecated Always null: the server answers with `iosRedirectUrl` and
-   *  `androidRedirectUrl` and keeps this key, empty, for older apps. */
+  /** @deprecated Null from servers that return per-platform URLs. Older
+   *  servers can return a shared URL here. */
   redirectUrl: string | null;
   fallbackUrl: string | null;
   label: string | null;
