@@ -6,7 +6,8 @@
  * at initialize time.
  */
 export type LinkingLike = {
-  getInitialURL(): Promise<string | null>;
+  /** No link is `null`; React Native 0.88's types allow `undefined` too. */
+  getInitialURL(): Promise<string | null | undefined>;
   addEventListener(type: 'url', handler: (event: { url: string }) => void): { remove(): void };
 };
 
