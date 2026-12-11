@@ -4,6 +4,15 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`countedAs`** on the install verdict says what the install counts as in AdTo's reports:
+  `install`, `reinstall` or `update`. A reinstall after a long absence (the periods are set per
+  app on AdTo) counts as a new install: `countedAs` reads `install` while `isReinstall` stays
+  `true`. `null` from a server that does not send it.
+
 ## [1.0.0] - 2026-12-08
 
 First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
@@ -27,9 +36,7 @@ same golden fixtures, with the Flutter SDK's native readers shared as source.
   thread so iOS's paste alert never freezes the app) and Apple Search Ads;
   late claims; `onAppInstalled`, `currentAppInstall`, `getAttributionData()` with the server's
   verdict (`matchSource`, `matchConfidence`, `routing`, `deepLink`, `clickParams`, fraud flags,
-  `network`: the ad network that has the install, such as Apple Ads, with its ad in `touch`, and
-  `countedAs`: what the install counts as in AdTo's reports, where a reinstall after a long absence
-  is an `install`).
+  and `network`: the ad network that has the install, such as Apple Ads, with its ad in `touch`).
   The install carries the UTC offset in minutes and, with the device tier, the dark mode and
   reduce motion settings, and on iOS only the text size and Increase Contrast.
 - **Events**: `identify`, `trackConversion` (store transactions, refunds, StoreKit 2
