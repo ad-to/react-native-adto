@@ -59,13 +59,21 @@ export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
 
-/** Link fields for create and update; on update an omitted field keeps its
- *  value and '' clears it. */
+/** Link fields for create and update. On update, '' clears a field and an
+ *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
+ *  value for each omitted platform URL. */
 export type AdtoLinkFields = {
   target?: string;
   metadata?: Json;
   iosDeepLinkPath?: string;
   androidDeepLinkPath?: string;
+  /** The link's custom destination for iOS visitors without the app. */
+  iosRedirectUrl?: string;
+  /** The link's custom destination for Android visitors without the app. */
+  androidRedirectUrl?: string;
+  /** @deprecated Use `iosRedirectUrl` and `androidRedirectUrl`. Still sent as
+   *  `redirect_url`, which the server reads as both platforms' URL, except a
+   *  platform given its own in the same call. */
   redirectUrl?: string;
   fallbackUrl?: string;
   ogTitle?: string;
@@ -798,6 +806,10 @@ export class AdtoSdk {
     put('app_id', f.appId);
     put('ios_deep_link_path', f.iosDeepLinkPath);
     put('android_deep_link_path', f.androidDeepLinkPath);
+    put('ios_redirect_url', f.iosRedirectUrl);
+    put('android_redirect_url', f.androidRedirectUrl);
+    // Deprecated: the server reads it as both platforms' URL, except a
+    // platform set on its own in the same body.
     put('redirect_url', f.redirectUrl);
     put('fallback_url', f.fallbackUrl);
     put('og_title', f.ogTitle);
