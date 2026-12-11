@@ -165,6 +165,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 | `routing` | `AdtoDeferredRoute \| null` | A medium-confidence candidate to route to without credit: `username`, `slug`, `deepLink`, `clickParams`, `confidence`, `clickedAt`. |
 | `fraudFlags` | `string[]` | Fraud rules the install tripped. |
 | `installState` | `string \| null` | `install`, `reinstall` or `update`. |
+| `countedAs` | `string \| null` | What the install counts as in AdTo's reports: `install`, `reinstall` or `update`. A reinstall after a long absence reads `install` while `isReinstall` stays `true`. |
 | `isReinstall` | `boolean` | |
 | `replayed` | `boolean` | The server returned the stored verdict of a retried registration. |
 | `claim`, `claimReason` | `string \| null` | A late claim's outcome (`upgraded`, …). |

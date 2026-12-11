@@ -4,6 +4,15 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- **`countedAs`** on the install verdict says what the install counts as in AdTo's reports:
+  `install`, `reinstall` or `update`. A reinstall after a long absence (the periods are set per
+  app on AdTo) counts as a new install: `countedAs` reads `install` while `isReinstall` stays
+  `true`. `null` from a server that does not send it.
+
 ## [1.0.0] - 2026-12-08
 
 First release. react-native-adto is the React Native and Expo SDK for AdTo, the hosted
