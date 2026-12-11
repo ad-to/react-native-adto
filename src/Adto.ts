@@ -732,7 +732,7 @@ export class AdtoSdk {
       ]);
     } catch (e) {
       if (e instanceof AdtoError) throw e;
-      throw AdtoError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`);
+      throw AdtoError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`, e);
     } finally {
       if (timer) clearTimeout(timer);
     }

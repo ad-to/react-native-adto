@@ -16,7 +16,8 @@ npm test && npm run typecheck && npm run format:check && npm run sync:check && n
 
 ## Rules
 
-- Pre-release: the API may change until the first npm release. Never publish without being asked.
+- The public API follows semantic versioning: a breaking change waits for the next major version.
+  Never publish without being asked.
 - `ios/Shared/`, `android/src/main/java/app/adto/core/`, `ios/PrivacyInfo.xcprivacy` and
   `test/fixtures/` are copies (`tool/sync_shared.sh`); change the originals in flutter_adto or the
   server repo.

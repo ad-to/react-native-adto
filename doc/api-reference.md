@@ -72,7 +72,7 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 | `handleUrl` | `handleUrl(url: string): Promise<AdtoLinkClick \| null>` | An AdTo link tapped inside the app (a chat message, a push): reported as an open, not a click, and emitted once. Null when the URL is not an AdTo link or is an auth callback. |
 | `onAppInstalled` | `onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription` | The install verdict on the first launch (later, when its first try failed and a retry went through), again when a late signal upgrades it. A late subscriber gets the current verdict at once. |
 | `currentAppInstall` | `readonly currentAppInstall: AdtoAppInstallResponse \| null` | The verdict this process received. |
-| `getAttributionData` | `getAttributionData(): Promise<AdtoAppInstallResponse \| null>` | The verdict this process received, else pulled from the server by device id (device tier) or install id. Null when the server knows no install for this device. |
+| `getAttributionData` | `getAttributionData(): Promise<AdtoAppInstallResponse \| null>` | The verdict this process received, else pulled from the server by device id (device tier) or install id. Null when the server knows no install for this device. Rejects with an `AdtoError` of type `network` when the request fails before the server answers (no connection, the 30-second timeout): the verdict is unknown then, not organic, so ask again later. |
 | `willShowPasteboardPrompt` | `willShowPasteboardPrompt(options?: { collect?: AdtoCollection[] }): Promise<boolean>` | Whether this launch's pasteboard read would show the iOS 16+ paste alert, so the app can explain it first. Callable before `initialize`. Always false on Android. |
 
 `type AdtoSubscription = { remove(): void }`
@@ -101,7 +101,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 
 | Member | Signature | Notes |
 |---|---|---|
-| `identify` | `identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void>` | Names the user; later events carry the id until `logout()`. The first identify of a new user on a fresh install is their signup lead. An identify with the same fields as the last one is skipped. |
+| `identify` | `identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void>` | Names the user; later events carry the id until `logout()`. The first identify of a new user on a fresh install is their signup lead. An identify with the same fields as the last one is skipped. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. |
 | `trackConversion` | `trackConversion(conversion: AdtoConversion): Promise<void>` | A purchase, renewal, refund or cancel. With `transactionId` and `store`, one purchase reported twice counts once; a refund subtracts, a cancel counts nothing. |
 | `trackEvent` | `trackEvent(eventName: string, data?: object): Promise<void>` | A custom event; `data` becomes its metadata. |
 | `trackScreenView` | `trackScreenView(name: string, params?: Record<string, unknown>): Promise<void>` | A screen the app showed, outside every event total; the dashboard lists the screens people reached after a link opened the app, and each customer's and install's app sessions with their screens. The name is cut to 200 characters (an empty one sends nothing); `params` keeps strings (cut to 256), finite numbers and booleans. Carries the previous screen reported. |
@@ -199,7 +199,7 @@ The SDK queues events durably (at most 1000, batches of 100, an event over 32 KB
 
 ## Errors
 
-`class AdtoError extends Error`: `message`, `type` (`'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown'`), `statusCode`, `code` (the server's stable reason, e.g. `invalid_request`, `conflict`, `rate_limited`), `requestId` (quote it when reporting a problem), `details` (every field of the server's error object, plus `retry_after_ms` when the server asked for a back-off).
+`class AdtoError extends Error`: `message`, `type` (`'api' | 'network' | 'configuration' | 'linkResolution' | 'unknown'`), `statusCode`, `code` (the server's stable reason, e.g. `invalid_request`, `conflict`, `rate_limited`), `requestId` (quote it when reporting a problem), `details` (every field of the server's error object, plus `retry_after_ms` when the server asked for a back-off), `cause` (for a `network` error, what the request failed with: the error `fetch` rejected with, such as a `TypeError` when the phone has no connection; `undefined` when the SDK's own timeout ended the request, and for every other type).
 
 ## Components
 
