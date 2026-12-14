@@ -52,10 +52,21 @@ describe('wire fixtures', () => {
   });
 
   it('countedAs says what the install counts as in the reports', () => {
-    // A reinstall after a long absence counts as a new install.
-    const r = parseInstallResponse({ ...fixture('install-verdict-organic'), is_reinstall: true, counted_as: 'install' });
-    expect(r).toMatchObject({ isReinstall: true, countedAs: 'install' });
-    expect(installResponseToJson(r).counted_as).toBe('install');
+    // Each kind the server names, on a verdict with the fields that make it one.
+    const kinds = [
+      { counted_as: 'install', is_reinstall: false, install_state: 'install' },
+      // A reinstall after a long absence counts as a new install, while the
+      // device still had the app before.
+      { counted_as: 'install', is_reinstall: true, install_state: 'reinstall' },
+      { counted_as: 'reinstall', is_reinstall: true, install_state: 'reinstall' },
+      { counted_as: 'update', is_reinstall: false, install_state: 'update' },
+    ];
+    for (const kind of kinds) {
+      const r = parseInstallResponse({ ...fixture('install-verdict-organic'), ...kind });
+      expect(r).toMatchObject({ countedAs: kind.counted_as, isReinstall: kind.is_reinstall, installState: kind.install_state });
+      // No field lost on the way back out.
+      expect(installResponseToJson(r).counted_as).toBe(kind.counted_as);
+    }
     // A server that does not send the field yet.
     const { counted_as: _unsent, ...older } = fixture('install-verdict-organic');
     expect(parseInstallResponse(older).countedAs).toBeNull();
