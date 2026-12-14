@@ -229,6 +229,11 @@ export type AdtoAppInstallResponse = {
   isReinstall: boolean;
   /** 'install' | 'reinstall' | 'update' */
   installState: string | null;
+  /** What the install counts as in AdTo's reports: 'install' | 'reinstall' |
+   *  'update'. A reinstall after a long absence (the periods are set per app
+   *  on AdTo) counts as a new install: this reads 'install' while
+   *  `isReinstall` stays true. Null from a server that does not send it. */
+  countedAs: string | null;
   /** Late claims: 'upgraded' | 'unchanged' | … */
   claim: string | null;
   claimReason: string | null;
@@ -273,6 +278,7 @@ export function parseInstallResponse(j: Json): AdtoAppInstallResponse {
     replayed: j.replayed === true,
     isReinstall: j.is_reinstall === true,
     installState: str(j, 'install_state'),
+    countedAs: str(j, 'counted_as'),
     claim: str(j, 'claim'),
     claimReason: str(j, 'claim_reason'),
     appleSearchAds: asa ? parseAppleSearchAds(asa) : null,
@@ -328,6 +334,7 @@ export function installResponseToJson(r: AdtoAppInstallResponse): Json {
   if (r.replayed) out.replayed = true;
   if (r.isReinstall) out.is_reinstall = true;
   put('install_state', r.installState);
+  put('counted_as', r.countedAs);
   put('claim', r.claim);
   put('claim_reason', r.claimReason);
   if (r.appleSearchAds) out.apple_search_ads = { status: r.appleSearchAds.status, attribution: r.appleSearchAds.attribution };

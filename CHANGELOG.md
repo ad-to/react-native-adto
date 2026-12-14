@@ -16,6 +16,10 @@ All notable changes to react-native-adto are documented here. The format follows
   URL, with unset fields using the link's values. Needs the AdTo server release that adds the
   two fields, live since 14 December 2026.
 - Objects built by hand as `AdtoLink` or `AdtoRoutingRule` must include `iosRedirectUrl` and `androidRedirectUrl`, using `null` for unset URLs.
+- **`countedAs`** on the install verdict says what the install counts as in AdTo's reports:
+  `install`, `reinstall` or `update`. A reinstall after a long absence (the periods are set per
+  app on AdTo) counts as a new install: `countedAs` reads `install` while `isReinstall` stays
+  `true`. `null` from a server that does not send it.
 
 ### Deprecated
 
