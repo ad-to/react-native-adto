@@ -4,7 +4,7 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.1.0] - 2026-12-14
 
 ### Added
 
@@ -13,8 +13,7 @@ All notable changes to react-native-adto are documented here. The format follows
   `AdtoRoutingRule` read them. On create, omitting a platform URL leaves its link-level
   override unset unless `redirectUrl` supplies it. On update, omission keeps the saved URL
   unless the shorthand supplies it, and `''` clears it. A matching rule can provide its own
-  URL, with unset fields using the link's values. Needs the AdTo server release that adds the
-  two fields, live since 14 December 2026.
+  URL, with unset fields using the link's values.
 - Objects built by hand as `AdtoLink` or `AdtoRoutingRule` must include `iosRedirectUrl` and `androidRedirectUrl`, using `null` for unset URLs.
 - **`countedAs`** on the install verdict says what the install counts as in AdTo's reports:
   `install`, `reinstall` or `update`. A reinstall after a long absence (the periods are set per
@@ -26,7 +25,7 @@ All notable changes to react-native-adto are documented here. The format follows
 - **`redirectUrl`**, the one URL both platforms shared. In `AdtoLinkFields` it still sends
   `redirect_url`, which the server reads as both platforms' URL (a platform given its own URL in
   the same call keeps it). `AdtoLink.redirectUrl` and `AdtoRoutingRule.redirectUrl` are always
-  `null` from that server release on; read the two new fields. It goes in the next major version.
+  `null`. Read the two new fields. The next major version will remove `redirectUrl`.
 
 ## [1.0.0] - 2026-12-08
 
