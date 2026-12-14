@@ -109,6 +109,10 @@ describe('wire fixtures', () => {
       appendClickId: null,
       forwardQuery: null,
       createdVia: 'api',
+      // A URL per platform without the app; the old shared key stays, null.
+      iosRedirectUrl: null,
+      androidRedirectUrl: null,
+      redirectUrl: null,
       routingRules: null,
       templateId: null,
       utmSource: null,
@@ -117,6 +121,7 @@ describe('wire fixtures', () => {
       disabledAt: null,
       deletedAt: null,
     });
+    expect(fixture('link')).toMatchObject({ ios_redirect_url: null, android_redirect_url: null, redirect_url: null });
     expect(l.metadata?.screen).toBe('sale');
     expect(l.url.startsWith('https://acme.')).toBe(true);
   });
