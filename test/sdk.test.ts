@@ -581,8 +581,13 @@ describe('settings, diagnostics and identity', () => {
 
     it('neither is sent when the app sets none', async () => {
       await sdk.initialize(config);
-      await sdk.createLink({ slug: 'spring', target: 'https://x.io' });
-      await sdk.updateLink('spring', { campaign: 'c2' });
+      await sdk.createLink({ slug: 'spring', target: 'https://x.io', iosRedirectUrl: undefined, redirectUrl: undefined });
+      // A JavaScript app can pass null; it keeps the value, like a left-out field.
+      await sdk.updateLink('spring', {
+        campaign: 'c2',
+        androidRedirectUrl: null as unknown as string,
+        redirectUrl: null as unknown as string,
+      });
       for (const body of [h.bodies('/api/v1/links')[0], h.bodies('/api/v1/links/spring')[0]]) {
         expect(body).not.toHaveProperty('ios_redirect_url');
         expect(body).not.toHaveProperty('android_redirect_url');
@@ -599,6 +604,9 @@ describe('settings, diagnostics and identity', () => {
         ios_redirect_url: 'https://example.com/ios',
         redirect_url: 'https://example.com/m',
       });
+      // '' goes through for it too: the server clears both platforms.
+      await sdk.updateLink('spring', { redirectUrl: '' });
+      expect(h.bodies('/api/v1/links/spring')[1]).toEqual({ redirect_url: '' });
     });
 
     it('a link and its rules read a URL per platform without the app', async () => {
@@ -623,6 +631,17 @@ describe('settings, diagnostics and identity', () => {
         { iosRedirectUrl: 'https://example.de/ios', androidRedirectUrl: null, redirectUrl: null },
         { iosRedirectUrl: null, androidRedirectUrl: 'https://example.fr/android' },
       ]);
+    });
+
+    it('an older server that answers the shared redirect_url still reads it', async () => {
+      const json = JSON.parse(wire('link'));
+      delete json.ios_redirect_url;
+      delete json.android_redirect_url;
+      json.redirect_url = 'https://example.com/m';
+      h.responses['/api/v1/links/spring'] = { body: JSON.stringify(json) };
+      await sdk.initialize(config);
+      const link = await sdk.getLink('spring');
+      expect(link).toMatchObject({ redirectUrl: 'https://example.com/m', iosRedirectUrl: null, androidRedirectUrl: null });
     });
   });
 

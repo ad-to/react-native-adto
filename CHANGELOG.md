@@ -14,7 +14,7 @@ All notable changes to react-native-adto are documented here. The format follows
   override unset unless `redirectUrl` supplies it. On update, omission keeps the saved URL
   unless the shorthand supplies it, and `''` clears it. A matching rule can provide its own
   URL, with unset fields using the link's values. Needs the AdTo server release that adds the
-  two fields.
+  two fields, live since 14 December 2026.
 - Objects built by hand as `AdtoLink` or `AdtoRoutingRule` must include `iosRedirectUrl` and `androidRedirectUrl`, using `null` for unset URLs.
 
 ### Deprecated
