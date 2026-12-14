@@ -1,6 +1,6 @@
 {
   "name": "react-native-adto",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "AdTo for React Native and Expo: deep links, deferred deep links and install attribution.",
   "main": "build/index.js",
   "types": "build/index.d.ts",
