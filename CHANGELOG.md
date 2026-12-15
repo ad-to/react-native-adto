@@ -4,6 +4,20 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A response whose body stalls no longer hangs the SDK.** The request timeout covers the body
+  as well as the headers. With `expo/fetch`, the default from Expo SDK 56, a server or proxy that
+  sent the headers and then nothing left `initialize`, `flush`, `logout` and `dispose` pending,
+  on Android with no limit.
+- **A cold-start link the `url` event delivers before `getInitialURL()` answers is one open**: one
+  click, one app open and one `onLinkClick`, where there were two of each.
+- **Two `flush` calls in the same turn send one batch.** Both sent it, and the events queued while
+  it was on its way were removed without being sent. A queue full at its 1000 events no longer
+  loses unsent ones during a send either.
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

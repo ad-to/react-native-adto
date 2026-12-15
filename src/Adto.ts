@@ -710,7 +710,11 @@ export class AdtoSdk {
     );
   }
 
-  /** One raw request with a timeout, its answer read. */
+  /**
+   * One raw request, its answer read, under one timeout for the headers and
+   * the body: expo/fetch, the global fetch from Expo SDK 56, resolves at the
+   * headers, and a body that then stalls has no deadline of its own.
+   */
   private async sendOnce(
     method: string,
     path: string,
@@ -723,13 +727,13 @@ export class AdtoSdk {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        controller?.abort();
+        // Rejected first, so whatever the abort fails is reported as a timeout.
         reject(AdtoError.network(`${failure}: request timed out`));
+        controller?.abort();
       }, timeoutMs);
     });
-    let res: Response;
     try {
-      res = await Promise.race([
+      const res = await Promise.race([
         this.deps.fetch(`${this.config!.baseUrl}${path}`, {
           method,
           headers: { ...headers, 'User-Agent': this.userAgent },
@@ -738,15 +742,16 @@ export class AdtoSdk {
         }),
         timeout,
       ]);
+      this.serverClock.observe(res.headers);
+      // A body that cannot be read is an empty one; one that never arrives is a timeout.
+      const text = await Promise.race([res.text().catch(() => ''), timeout]);
+      return { status: res.status, headers: res.headers, text };
     } catch (e) {
       if (e instanceof AdtoError) throw e;
       throw AdtoError.network(`Network error: ${e instanceof Error ? e.message : String(e)}`, e);
     } finally {
       if (timer) clearTimeout(timer);
     }
-    this.serverClock.observe(res.headers);
-    const text = await res.text().catch(() => '');
-    return { status: res.status, headers: res.headers, text };
   }
 
   /** One v1 API call: JSON in and out, signed unless [auth] is false. A

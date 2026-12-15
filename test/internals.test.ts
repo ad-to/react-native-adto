@@ -55,6 +55,18 @@ describe('the link deduper', () => {
     expect(d.shouldProcess('b', false, 9_000)).toBe(false);
     expect(d.shouldProcess('b', false, 20_000)).toBe(true);
   });
+
+  it('a cold-start URL the url event delivered first is the same open', () => {
+    const d = new LinkDeduper();
+    expect(d.shouldProcess('a', false, 0)).toBe(true);
+    expect(d.shouldProcess('a', true, 500)).toBe(false);
+    expect(d.wasConsumedInitial('a')).toBe(true);
+    // Asked for on a later screen, long after the window.
+    expect(d.shouldProcess('b', false, 0)).toBe(true);
+    expect(d.shouldProcess('b', true, 60_000)).toBe(false);
+    // A new tap on it is still a new open.
+    expect(d.shouldProcess('a', false, 60_000)).toBe(true);
+  });
 });
 
 describe('the retry policy', () => {

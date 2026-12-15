@@ -108,17 +108,20 @@ export class EventQueue {
   async flush(): Promise<void> {
     const sender = this.sender;
     if (!sender || this.sending) return;
-    await this.ensureLoaded();
-    if (this.queue.length === 0) return;
+    // Taken before any await: two calls in one turn must not both send.
     this.sending = true;
     try {
+      await this.ensureLoaded();
       await this.dropExpired();
       const batch = this.queue.slice(0, MAX_BATCH);
       if (batch.length === 0) return;
       const outcome = await sender(batch);
       if (outcome === 'sent' || outcome === 'drop') {
         if (outcome === 'drop') this.droppedBatches++;
-        this.queue.splice(0, batch.length);
+        // By identity: the cap may have dropped some of the batch from the
+        // head while it was on its way, and the events behind are unsent.
+        const delivered = new Set(batch);
+        this.queue = this.queue.filter((e) => !delivered.has(e));
         await this.persist();
       }
     } catch {
