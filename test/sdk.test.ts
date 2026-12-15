@@ -130,6 +130,28 @@ describe('links that open the app', () => {
     expect(clicks[0].linkResolution?.slug).toBe('spring');
   });
 
+  it('a cold-start link the url event delivers before getInitialURL answers is one open', async () => {
+    const link = 'https://demo.adto.app/spring';
+    h.initialLink = link;
+    let delivered = false;
+    // The url listener is attached; the initial URL has not been read yet.
+    h.native.getLaunchInfo = async () => {
+      if (!delivered) {
+        delivered = true;
+        h.open(link);
+      }
+      return { fromHistory: false, hasIntentData: true };
+    };
+    const clicks: AdtoLinkClick[] = [];
+    sdk.onLinkClick((c) => clicks.push(c));
+    await sdk.initialize(config);
+    await h.settle();
+    expect(h.bodies('/api/v1/clicks')).toHaveLength(1);
+    expect(h.bodies('/api/v1/app-opens')).toHaveLength(1);
+    expect(clicks).toHaveLength(1);
+    expect(await sdk.getInitialLink()).toBe(clicks[0]);
+  });
+
   it('the cold-start link is processed once, however often it arrives', async () => {
     h.initialLink = 'https://demo.adto.app/spring';
     const clicks: AdtoLinkClick[] = [];
@@ -1131,5 +1153,49 @@ describe('install retries in the same session', () => {
     expect(installs()).toHaveLength(1);
     expect(installs()[0]).toMatchObject({ attempt: 11, previous_error: 'connection', install_attempt_id: ATTEMPT_ID });
     expect(sdk.currentAppInstall).not.toBeNull();
+  });
+});
+
+describe('an answer whose body never arrives', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['setImmediate'] }));
+  afterEach(() => jest.useRealTimers());
+
+  const stalled = { body: '', stalledBody: true };
+  /** How [promise] stands once [ms] of the timers' time have passed. */
+  const after = async (ms: number, promise: Promise<unknown>) => {
+    let state: unknown = 'pending';
+    promise.then(
+      () => (state = 'resolved'),
+      (e: unknown) => (state = e),
+    );
+    await jest.advanceTimersByTimeAsync(ms);
+    return state;
+  };
+
+  it('times out a call as one that got no answer, and aborts the request', async () => {
+    expect(await after(1000, sdk.initialize(config))).toBe('resolved');
+    h.answer = async (r) => (r.path === '/api/v1/links' ? stalled : undefined);
+    expect(await after(30_000, sdk.getLinks())).toMatchObject({ type: 'network', message: expect.stringContaining('timed out') });
+    expect(h.requests.find((r) => r.path === '/api/v1/links')!.signal?.aborted).toBe(true);
+  });
+
+  it('does not hold initialize open, and the install is tried again with the same id', async () => {
+    h.answer = async (r) => (r.path === '/api/v1/app-installs' ? stalled : undefined);
+    expect(await after(60_000, sdk.initialize(config))).toBe('resolved');
+    const installs = h.bodies('/api/v1/app-installs');
+    expect(installs).toHaveLength(2);
+    expect(installs[1].install_attempt_id).toBe(installs[0].install_attempt_id);
+  });
+
+  it('keeps the event batch queued, and flush and logout return', async () => {
+    expect(await after(1000, sdk.initialize(config))).toBe('resolved');
+    h.answer = async (r) => (r.path === '/api/v1/events' ? stalled : undefined);
+    await sdk.trackEvent('held');
+    expect(await after(30_000, sdk.flush())).toBe('resolved');
+    expect(await after(30_000, sdk.logout())).toBe('resolved');
+    h.answer = null;
+    expect(await after(1000, sdk.flush())).toBe('resolved');
+    expect(h.events().map((e) => e.client_event_id)).toHaveLength(3);
+    expect(new Set(h.events().map((e) => e.client_event_id)).size).toBe(1);
   });
 });
