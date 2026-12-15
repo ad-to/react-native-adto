@@ -246,6 +246,46 @@ describe('the event queue', () => {
     q.stop();
   });
 
+  it('two flushes at once send one batch, and keep what is queued meanwhile', async () => {
+    const q = new EventQueue(memoryFiles());
+    for (let i = 0; i < 5; i++) await q.enqueue(ev(`a${i}`));
+    const sent: unknown[][] = [];
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    q.start(async (b) => (sent.push(b), await answered, 'sent'));
+    const flushes = Promise.all([q.flush(), q.flush()]);
+    await new Promise((r) => setImmediate(r)); // the batch is taken
+    for (let i = 0; i < 3; i++) await q.enqueue(ev(`b${i}`));
+    answer();
+    await flushes;
+    expect(sent.map((b) => b.length)).toEqual([5]);
+    expect(q.pendingCount).toBe(3);
+    q.stop();
+  });
+
+  it('a full queue that drops events during a send keeps every unsent one', async () => {
+    const q = new EventQueue(memoryFiles());
+    for (let i = 0; i < 1000; i++) await q.enqueue(ev(`e${i}`));
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const sent: string[][] = [];
+    q.start(async (b) => {
+      sent.push(b.map((e) => e.event_name as string));
+      if (sent.length === 1) await answered;
+      return 'sent';
+    });
+    const flushed = q.flush();
+    await new Promise((r) => setImmediate(r)); // the batch is taken
+    // The cap drops the 50 oldest, which are in the batch being sent.
+    for (let i = 0; i < 50; i++) await q.enqueue(ev(`n${i}`));
+    answer();
+    await flushed;
+    expect(q.pendingCount).toBe(950);
+    await q.flush();
+    expect(sent[1][0]).toBe('e100');
+    q.stop();
+  });
+
   it('a stopped queue keeps events and sends nothing', async () => {
     const q = new EventQueue(memoryFiles());
     let calls = 0;

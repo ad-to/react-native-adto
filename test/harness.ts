@@ -11,8 +11,16 @@ import { memoryFiles } from '../src/internal/storage';
  * SDK sends, and what it must not send. Mirrors flutter_adto's
  * test/sdk_harness_test.dart.
  */
-export type Sent = { method: string; path: string; query: URLSearchParams; headers: Record<string, string>; body: string };
-type Canned = { status?: number; body: string; headers?: Record<string, string> };
+export type Sent = {
+  method: string;
+  path: string;
+  query: URLSearchParams;
+  headers: Record<string, string>;
+  body: string;
+  signal: AbortSignal | null;
+};
+/** [stalledBody]: the headers arrive and the body never does. */
+type Canned = { status?: number; body: string; headers?: Record<string, string>; stalledBody?: boolean };
 
 export const wire = (name: string) => fs.readFileSync(path.join(__dirname, 'fixtures/wire', `${name}.json`), 'utf8');
 
@@ -134,6 +142,7 @@ export class Harness {
       query: url.searchParams,
       headers,
       body: typeof init.body === 'string' ? init.body : '',
+      signal: init.signal ?? null,
     };
     this.requests.push(sent);
     let canned = (await this.answer?.(sent)) ?? this.responses[url.pathname];
@@ -156,7 +165,7 @@ export class Harness {
     return {
       status: reply.status ?? 200,
       headers: { get: (n: string) => replyHeaders.get(n.toLowerCase()) ?? null },
-      text: async () => reply.body,
+      text: () => (reply.stalledBody ? new Promise<string>(() => {}) : Promise.resolve(reply.body)),
     } as unknown as Response;
   }) as unknown as typeof fetch;
 
