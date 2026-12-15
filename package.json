@@ -35,7 +35,7 @@
     "react-native": "*"
   },
   "devDependencies": {
-    "@react-native/jest-preset": "0.88.1",
+    "@react-native/jest-preset": "0.89.0",
     "@types/jest": "^30.0.0",
     "@types/react": "~19.3.0",
     "expo": "~58.1.1",
