@@ -105,6 +105,9 @@ your link domain serves the files iOS and Android look for. Using your own domai
 
 ### 3. Start the SDK
 
+If your app routes incoming links, [subscribe to link clicks](#open-links) before calling
+`initialize()`.
+
 ```ts
 import Adto from 'react-native-adto';
 
@@ -118,13 +121,19 @@ That's it. All other options are in the [API reference](doc/api-reference.md#adt
 
 ## Open links
 
-The link that opened the app is delivered to the first `onLinkClick` listener, even if it
-subscribes after `initialize()`, as long as it subscribes within 60 seconds.
+Choose one way to route the launch link. Using both `onLinkClick` and `getInitialLink()` to
+navigate can open the same screen twice.
+
+**Listen for links (recommended).** Subscribe before `initialize()` to catch every open. If
+nothing was listening, the link that opened the app is delivered to the first listener if it
+subscribes within 60 seconds of the link arriving. Only the latest valid click is kept, so a
+newer tap can replace the launch link.
 
 ```ts
 import { Platform } from 'react-native';
+import type { AdtoLinkClick } from 'react-native-adto';
 
-Adto.onLinkClick((click) => {
+function routeClick(click: AdtoLinkClick) {
   // Route on adto_deeplink when the URL carries one, else on the link's path for this platform.
   const link = click.linkResolution;
   const path =
@@ -133,17 +142,24 @@ Adto.onLinkClick((click) => {
       : (link?.androidDeepLinkPath ?? link?.iosDeepLinkPath);
   const route = click.clickParams?.deepLink ?? path;
   if (route) router.push(`/${route}`);
-});
+}
 
-// The link that launched the app, for code that asks for it instead of listening. A listener
-// added after this call doesn't get it again.
-const initialLink = await Adto.getInitialLink();
+Adto.onLinkClick(routeClick);
 ```
 
-The link that launched the app is delivered once. The same URL arriving again within 10 seconds
-is treated as a repeat and skipped, but a later tap on the same link is delivered again. If the
-user taps an AdTo link inside your app (a chat message, a push), pass it to
-`Adto.handleUrl(url)`. More: [React Native and Expo](https://docs.adto.app/react-native/).
+**Or read the launch link once.** Skip the subscription above and call `getInitialLink()` after
+`initialize()` for the latest click on the launch URL. A later listener won't receive that click again.
+
+```ts
+const initialLink = await Adto.getInitialLink();
+if (initialLink) routeClick(initialLink);
+```
+
+The SDK skips repeats of the same URL within 10 seconds. A later tap on that URL is a new click.
+
+For a link tapped inside the app (for example, in a chat message), `await Adto.handleUrl(url)`
+returns the click. Current listeners also receive it, so route in just one place. The SDK never
+replays that click to a later listener. See [React Native and Expo](https://docs.adto.app/react-native/).
 
 ## Install attribution
 
