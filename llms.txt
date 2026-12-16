@@ -90,8 +90,8 @@ Without `collect`: the device tier on, the pasteboard and OEM referrers as set o
 
 | Member | Signature | Notes |
 |---|---|---|
-| `onLinkClick` | `onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription` | Every AdTo link that opens the app; the cold-start link once per process. Subscribe before `initialize` to receive the cold-start link. |
-| `getInitialLink` | `getInitialLink(): Promise<AdtoLinkClick \| null>` | The cold-start link, processed once per process; null after a relaunch from the Android recents screen. |
+| `onLinkClick` | `onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription` | Every AdTo link that opens the app; the cold-start link once per process. A link that arrives while nothing listens, the cold-start one included, is kept for 60 seconds and delivered to the first listener, even one added after `initialize`; only the latest is kept, and errors are not. |
+| `getInitialLink` | `getInitialLink(): Promise<AdtoLinkClick \| null>` | The cold-start link, processed once per process; null after a relaunch from the Android recents screen. A listener added after it returned the link does not get it again. |
 | `handleUrl` | `handleUrl(url: string): Promise<AdtoLinkClick \| null>` | An AdTo link tapped inside the app (a chat message, a push): reported as an open, not a click, and emitted once. Null when the URL is not an AdTo link or is an auth callback. |
 | `onAppInstalled` | `onAppInstalled(listener: (verdict: AdtoAppInstallResponse) => void): AdtoSubscription` | The install verdict on the first launch (later, when its first try failed and a retry went through), again when a late signal upgrades it. A late subscriber gets the current verdict at once. |
 | `currentAppInstall` | `readonly currentAppInstall: AdtoAppInstallResponse \| null` | The verdict this process received. |

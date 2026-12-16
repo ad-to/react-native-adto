@@ -8,6 +8,10 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ### Fixed
 
+- **The link that opened the app reaches a listener added after `initialize`.** A link click that
+  found no `onLinkClick` listener was lost to it. The latest one now waits 60 seconds for the first
+  listener, which gets it once; after `getInitialLink()` returned it, or after `dispose`, it is not
+  delivered.
 - **A response whose body stalls no longer hangs the SDK.** The request timeout covers the body
   as well as the headers. With `expo/fetch`, the default from Expo SDK 56, a server or proxy that
   sent the headers and then nothing left `initialize`, `flush`, `logout` and `dispose` pending,

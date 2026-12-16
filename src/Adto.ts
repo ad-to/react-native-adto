@@ -151,6 +151,15 @@ const EVENTS_WAIT_FOR_INSTALL_MS = 45_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const MAX_LINK_RESULTS = 50;
 const MAX_PARKED_LINKS = 10;
+/** How long a link click nobody was listening for waits for a listener. */
+const HELD_CLICK_MS = 60_000;
+
+/** When a link reached the SDK: its place among the links (the cold start
+ *  is the oldest), and how many times the SDK had been disposed. */
+type LinkArrival = { order: number; disposals: number };
+
+/** A link click no listener was there for, and when it was held. */
+type HeldClick = { click: AdtoLinkClick; order: number; heldAt: number };
 
 type ParkedLink = {
   uri: ParsedUri;
@@ -262,6 +271,10 @@ export class AdtoSdk {
   private readonly linkListeners = new Set<(click: AdtoLinkClick) => void>();
   private readonly installListeners = new Set<(verdict: AdtoAppInstallResponse) => void>();
   private currentInstall: AdtoAppInstallResponse | null = null;
+  /** The latest link click that found no listener, for the first one. */
+  private heldClick: HeldClick | null = null;
+  private linkArrivals = 0;
+  private disposals = 0;
 
   private readonly files: StateFiles;
   private readonly installState: InstallStateStore;
@@ -374,6 +387,9 @@ export class AdtoSdk {
     this.linkSubscription?.remove();
     this.linkSubscription = null;
     this.linkListeners.clear();
+    // A link still being processed is not held for a later listener either.
+    this.disposals++;
+    this.heldClick = null;
     this.installListeners.clear();
     await this.eventQueue.flush();
     this.eventQueue.stop();
@@ -421,9 +437,19 @@ export class AdtoSdk {
   // ============================================================
 
   /** Every AdTo link that opens the app, cold start included (the cold
-   *  start once per process). Returns the subscription. */
+   *  start once per process). Returns the subscription.
+   *
+   *  A link that arrives while nothing listens, the one that opened the app
+   *  included, is kept for 60 seconds: the first listener gets it once, just
+   *  after this call returns, unless `getInitialLink()` returned it first.
+   *  Of several, only the latest is kept; errors are not. */
   onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription {
+    const first = this.linkListeners.size === 0;
     this.linkListeners.add(listener);
+    if (first && this.heldClick) {
+      if (this.deps.now() - this.heldClick.heldAt > HELD_CLICK_MS) this.heldClick = null;
+      else void Promise.resolve().then(() => this.deliverHeldClick(listener));
+    }
     return { remove: () => this.linkListeners.delete(listener) };
   }
 
@@ -441,13 +467,39 @@ export class AdtoSdk {
     return this.currentInstall;
   }
 
-  private emitClick(click: AdtoLinkClick): void {
-    for (const l of [...this.linkListeners]) {
-      try {
-        l(click);
-      } catch (e) {
-        this.log(`onLinkClick listener threw: ${String(e)}`);
+  private linkArrival(initial: boolean): LinkArrival {
+    return { order: initial ? 0 : ++this.linkArrivals, disposals: this.disposals };
+  }
+
+  private emitClick(click: AdtoLinkClick, arrival: LinkArrival): void {
+    // Whether this is the latest link known. An error has nowhere to route to,
+    // and never takes the place of a held link.
+    const latest = !click.error && arrival.order >= (this.heldClick?.order ?? 0);
+    if (this.linkListeners.size === 0) {
+      if (latest && arrival.disposals === this.disposals) {
+        this.heldClick = { click, order: arrival.order, heldAt: this.deps.now() };
       }
+      return;
+    }
+    // A listener must not get an older link after this one.
+    if (latest) this.heldClick = null;
+    for (const l of [...this.linkListeners]) this.callLinkListener(l, click);
+  }
+
+  /** The held click to the first listener, unless it was removed meanwhile
+   *  (the click then waits for the next first one). */
+  private deliverHeldClick(listener: (click: AdtoLinkClick) => void): void {
+    const held = this.heldClick;
+    if (!held || !this.linkListeners.has(listener)) return;
+    this.heldClick = null;
+    this.callLinkListener(listener, held.click);
+  }
+
+  private callLinkListener(listener: (click: AdtoLinkClick) => void, click: AdtoLinkClick): void {
+    try {
+      listener(click);
+    } catch (e) {
+      this.log(`onLinkClick listener threw: ${String(e)}`);
     }
   }
 
@@ -486,7 +538,8 @@ export class AdtoSdk {
     }
   }
 
-  /** The link that opened the app at cold start, processed once per process. */
+  /** The link that opened the app at cold start, processed once per process.
+   *  A listener added after this returned it does not get it again. */
   async getInitialLink(): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
     if (this.launchedFromHistory) return null;
@@ -495,7 +548,10 @@ export class AdtoSdk {
       if (!initial) return null;
       const uri = parseUri(initial);
       if (!uri || isSensitiveUrl(uri)) return null;
-      return await this.processOnce(uri, true, false)[0];
+      const click = await this.processOnce(uri, true, false)[0];
+      // The caller has this link now: a later listener must not route it again.
+      if (this.heldClick?.click.originalUrl === click.originalUrl) this.heldClick = null;
+      return click;
     } catch (e) {
       return makeLinkClick({
         originalUrl: 'unknown',
@@ -520,13 +576,16 @@ export class AdtoSdk {
       return null;
     }
     if (!this.parseLink(uri)) return null;
+    const arrival = this.linkArrival(false);
     const [processing, duplicate] = this.processOnce(uri, false, true);
     const click = await processing;
-    if (!duplicate) this.emitClick(click);
+    if (!duplicate) this.emitClick(click, arrival);
     return click;
   }
 
   private async handleIncomingLink(raw: string, initial: boolean): Promise<void> {
+    // Taken before any wait: links are emitted as they finish, not as they came.
+    const arrival = this.linkArrival(initial);
     if (!this.initialized || !this.config) {
       this.emitClick(
         makeLinkClick({
@@ -535,6 +594,7 @@ export class AdtoSdk {
           username: 'unknown',
           error: AdtoError.configuration('Adto is not initialized'),
         }),
+        arrival,
       );
       return;
     }
@@ -548,7 +608,7 @@ export class AdtoSdk {
     try {
       const [processing, duplicate] = this.processOnce(uri, initial, false);
       const click = await processing;
-      if (!duplicate) this.emitClick(click);
+      if (!duplicate) this.emitClick(click, arrival);
     } catch (e) {
       this.emitClick(
         makeLinkClick({
@@ -557,6 +617,7 @@ export class AdtoSdk {
           username: 'unknown',
           error: AdtoError.link(`Failed to process link: ${String(e)}`),
         }),
+        arrival,
       );
     }
   }

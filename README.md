@@ -118,7 +118,8 @@ That's it. All other options are in the [API reference](doc/api-reference.md#adt
 
 ## Open links
 
-Subscribe **before** `initialize()`, so you don't miss the link that opened the app.
+The link that opened the app is delivered to the first `onLinkClick` listener, even if it
+subscribes after `initialize()`, as long as it subscribes within 60 seconds.
 
 ```ts
 import { Platform } from 'react-native';
@@ -134,7 +135,8 @@ Adto.onLinkClick((click) => {
   if (route) router.push(`/${route}`);
 });
 
-// The link that launched the app, for code that runs after the listener received it.
+// The link that launched the app, for code that asks for it instead of listening. A listener
+// added after this call doesn't get it again.
 const initialLink = await Adto.getInitialLink();
 ```
 
