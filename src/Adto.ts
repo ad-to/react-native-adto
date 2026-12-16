@@ -151,6 +151,17 @@ const EVENTS_WAIT_FOR_INSTALL_MS = 45_000;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const MAX_LINK_RESULTS = 50;
 const MAX_PARKED_LINKS = 10;
+/** How long a link click nobody was listening for waits for a listener. */
+const HELD_CLICK_MS = 60_000;
+
+/** When a link reached the SDK: its place among the links (the cold start
+ *  is the oldest), and how many times the SDK had been disposed. */
+type LinkArrival = { order: number; disposals: number };
+type LinkResult = { arrival: LinkArrival; processing: Promise<AdtoLinkClick> };
+type LinkSubscription = { listener: (click: AdtoLinkClick) => void };
+
+/** A link click no listener was there for, and when it was held. */
+type HeldClick = { click: AdtoLinkClick; heldAt: number };
 
 type ParkedLink = {
   uri: ParsedUri;
@@ -220,8 +231,8 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *
  * ```ts
  * import Adto from 'react-native-adto';
- * await Adto.initialize({ apiKey: 'adto_pub_…' });
  * Adto.onLinkClick((click) => router.push(click.clickParams?.deepLink ?? '/'));
+ * await Adto.initialize({ apiKey: 'adto_pub_…' });
  * ```
  *
  * The same contract as every AdTo SDK (`docs/API_CONTRACT.md` in the
@@ -259,9 +270,16 @@ export class AdtoSdk {
    *  to the foreground. */
   private appStateSubscription: { remove(): void } | null = null;
 
-  private readonly linkListeners = new Set<(click: AdtoLinkClick) => void>();
+  private readonly linkListeners = new Set<LinkSubscription>();
   private readonly installListeners = new Set<(verdict: AdtoAppInstallResponse) => void>();
   private currentInstall: AdtoAppInstallResponse | null = null;
+  /** The latest link click that found no listener, for the first one. */
+  private heldClick: HeldClick | null = null;
+  private launchArrival: LinkArrival | null = null;
+  private linkArrivals = 0;
+  /** Remember the newest valid click even after it was consumed or expired. */
+  private latestClickOrder = 0;
+  private disposals = 0;
 
   private readonly files: StateFiles;
   private readonly installState: InstallStateStore;
@@ -269,7 +287,7 @@ export class AdtoSdk {
   private readonly sdkConfig: SdkConfigStore;
   private readonly eventQueue: EventQueue;
   private readonly linkDeduper = new LinkDeduper();
-  private readonly linkResults = new Map<string, Promise<AdtoLinkClick>>();
+  private readonly linkResults = new Map<string, LinkResult>();
   private readonly pasteboard: PasteboardGate;
   /** One random id per process, stamped on every event. */
   private readonly sessionId = uuidV4();
@@ -332,6 +350,9 @@ export class AdtoSdk {
       throw AdtoError.configuration('AdtoConfig.apiKey is required');
     }
     this.config = resolveConfig(config);
+    // Reserve the launch before any wait. A tap can beat the platform's URL read.
+    const launch = this.linkArrival();
+    this.launchArrival = launch;
     try {
       this.env = this.deps.environment();
       if (!hasNativeModule()) {
@@ -351,7 +372,7 @@ export class AdtoSdk {
       await this.startTelemetry();
       // The cold-start link and the registration run concurrently: nothing
       // may delay the install POST.
-      await Promise.all([this.setupLinking(), this.trackAppInstallIfNeeded()]);
+      await Promise.all([this.setupLinking(launch), this.trackAppInstallIfNeeded()]);
       // Later launches: a referrer that was not definitive, an AdServices
       // token that was not ready. Background.
       void this.maybeLateClaim();
@@ -374,6 +395,10 @@ export class AdtoSdk {
     this.linkSubscription?.remove();
     this.linkSubscription = null;
     this.linkListeners.clear();
+    // A link still being processed is not held for a later listener either.
+    this.disposals++;
+    this.launchArrival = null;
+    this.heldClick = null;
     this.installListeners.clear();
     await this.eventQueue.flush();
     this.eventQueue.stop();
@@ -420,11 +445,26 @@ export class AdtoSdk {
   // Links that open the app
   // ============================================================
 
-  /** Every AdTo link that opens the app, cold start included (the cold
-   *  start once per process). Returns the subscription. */
+  /** Subscribe before `initialize()` to receive every open, including the launch.
+   *  If no one is listening, the latest valid system click waits up to 60 seconds
+   *  for the first listener. It is delivered asynchronously, once, unless
+   *  `getInitialLink()` already returned it. In-app clicks are never held. */
   onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription {
-    this.linkListeners.add(listener);
-    return { remove: () => this.linkListeners.delete(listener) };
+    const first = this.linkListeners.size === 0;
+    // Removing and re-adding the same callback creates a different subscription.
+    const subscription = { listener };
+    this.linkListeners.add(subscription);
+    const held = this.heldClick;
+    if (first && held) {
+      void Promise.resolve().then(() => {
+        if (this.heldClick !== held) return;
+        const expired = this.deps.now() - held.heldAt >= HELD_CLICK_MS;
+        if (!expired && !this.linkListeners.has(subscription)) return;
+        this.heldClick = null;
+        if (!expired) this.callLinkListener(listener, held.click);
+      });
+    }
+    return { remove: () => this.linkListeners.delete(subscription) };
   }
 
   /** The install verdict: on the first launch, again when a late signal
@@ -441,13 +481,37 @@ export class AdtoSdk {
     return this.currentInstall;
   }
 
-  private emitClick(click: AdtoLinkClick): void {
-    for (const l of [...this.linkListeners]) {
-      try {
-        l(click);
-      } catch (e) {
-        this.log(`onLinkClick listener threw: ${String(e)}`);
-      }
+  private linkArrival(): LinkArrival {
+    return { order: ++this.linkArrivals, disposals: this.disposals };
+  }
+
+  private emitClick(click: AdtoLinkClick, arrival: LinkArrival): void {
+    if (arrival.disposals !== this.disposals) return;
+    // Active listeners still get every open as it resolves. Only a newer
+    // successful click can replace the one waiting for a listener.
+    if (!click.error && arrival.order > this.latestClickOrder) {
+      this.latestClickOrder = arrival.order;
+      this.heldClick = !click.inApp && this.linkListeners.size === 0 ? { click, heldAt: this.deps.now() } : null;
+    }
+    for (const { listener } of [...this.linkListeners]) {
+      if (arrival.disposals !== this.disposals) break;
+      this.callLinkListener(listener, click);
+    }
+  }
+
+  /** A read can share a resolution with a system event. A later tap can
+   *  have the very same URL, so consume only the click we returned. */
+  private consumeClick(click: AdtoLinkClick, arrival: LinkArrival): void {
+    if (click.error) return;
+    this.latestClickOrder = Math.max(this.latestClickOrder, arrival.order);
+    if (this.heldClick?.click === click) this.heldClick = null;
+  }
+
+  private callLinkListener(listener: (click: AdtoLinkClick) => void, click: AdtoLinkClick): void {
+    try {
+      listener(click);
+    } catch (e) {
+      this.log(`onLinkClick listener threw: ${String(e)}`);
     }
   }
 
@@ -462,41 +526,52 @@ export class AdtoSdk {
     }
   }
 
-  private async setupLinking(): Promise<void> {
+  private async setupLinking(launch: LinkArrival): Promise<void> {
     const linking = this.env?.linking;
-    if (!linking) return;
-    this.linkSubscription = linking.addEventListener('url', ({ url }) => void this.handleIncomingLink(url, false));
+    if (!linking || launch.disposals !== this.disposals) return;
+    this.linkSubscription = linking.addEventListener('url', ({ url }) => {
+      if (launch.disposals === this.disposals) void this.handleIncomingLink(url, false, this.linkArrival());
+    });
     try {
       if (this.isAndroid) {
         // A task re-launched from recents replays its original intent and
         // link: not a new open (Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY).
-        this.launchedFromHistory = (await guard(() => native.launchInfo()))?.fromHistory ?? false;
+        const info = await guard(() => native.launchInfo());
+        if (launch.disposals !== this.disposals) return;
+        this.launchedFromHistory = info?.fromHistory ?? false;
       }
       const initial = await linking.getInitialURL();
-      if (initial) {
+      if (initial && launch.disposals === this.disposals) {
         if (this.launchedFromHistory) {
-          this.linkDeduper.shouldProcess(initial.trim(), true);
+          this.linkDeduper.shouldProcess(initial.trim(), true, this.deps.now());
           this.log('Initial link ignored: launched from history');
           return;
         }
-        await this.handleIncomingLink(initial, true);
+        await this.handleIncomingLink(initial, true, launch);
       }
     } catch (e) {
       this.log(`No initial link: ${String(e)}`);
     }
   }
 
-  /** The link that opened the app at cold start, processed once per process. */
+  /** Returns the latest click for the launch URL, including a later tap on that URL.
+   *  A listener added after this returned it does not get it again. */
   async getInitialLink(): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
-    if (this.launchedFromHistory) return null;
+    const launch = this.launchArrival;
+    if (!launch || this.launchedFromHistory) return null;
     try {
       const initial = await this.env?.linking?.getInitialURL();
-      if (!initial) return null;
+      if (!initial || launch.disposals !== this.disposals) return null;
       const uri = parseUri(initial);
       if (!uri || isSensitiveUrl(uri)) return null;
-      return await this.processOnce(uri, true, false)[0];
+      const [result] = this.processOnce(uri, true, false, launch);
+      const click = await result.processing;
+      if (result.arrival.disposals !== this.disposals) return null;
+      this.consumeClick(click, result.arrival);
+      return click;
     } catch (e) {
+      if (launch.disposals !== this.disposals) return null;
       return makeLinkClick({
         originalUrl: 'unknown',
         slug: 'unknown',
@@ -509,7 +584,8 @@ export class AdtoSdk {
   /**
    * Route an AdTo link tapped inside the app (a chat message, a
    * push) like one that opened it: the open is reported (not a click) and
-   * `onLinkClick` fires once. Null when [url] is not an AdTo link.
+   * current `onLinkClick` listeners receive it once. Returns the click,
+   * which is never replayed later, or null for a non-AdTo URL.
    */
   async handleUrl(url: string): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
@@ -520,13 +596,15 @@ export class AdtoSdk {
       return null;
     }
     if (!this.parseLink(uri)) return null;
-    const [processing, duplicate] = this.processOnce(uri, false, true);
-    const click = await processing;
-    if (!duplicate) this.emitClick(click);
+    const [result, duplicate] = this.processOnce(uri, false, true, this.linkArrival());
+    const click = await result.processing;
+    if (result.arrival.disposals !== this.disposals) return null;
+    if (duplicate) this.consumeClick(click, result.arrival);
+    else this.emitClick(click, result.arrival);
     return click;
   }
 
-  private async handleIncomingLink(raw: string, initial: boolean): Promise<void> {
+  private async handleIncomingLink(raw: string, initial: boolean, arrival: LinkArrival): Promise<void> {
     if (!this.initialized || !this.config) {
       this.emitClick(
         makeLinkClick({
@@ -535,6 +613,7 @@ export class AdtoSdk {
           username: 'unknown',
           error: AdtoError.configuration('Adto is not initialized'),
         }),
+        arrival,
       );
       return;
     }
@@ -546,9 +625,8 @@ export class AdtoSdk {
       return;
     }
     try {
-      const [processing, duplicate] = this.processOnce(uri, initial, false);
-      const click = await processing;
-      if (!duplicate) this.emitClick(click);
+      const [result, duplicate] = this.processOnce(uri, initial, false, arrival);
+      if (!duplicate) this.emitClick(await result.processing, arrival);
     } catch (e) {
       this.emitClick(
         makeLinkClick({
@@ -557,29 +635,33 @@ export class AdtoSdk {
           username: 'unknown',
           error: AdtoError.link(`Failed to process link: ${String(e)}`),
         }),
+        arrival,
       );
     }
   }
 
-  /** The processing of [uri], and whether it was already underway (the
-   *  cold-start URL arrives twice, and again from getInitialLink). */
-  private processOnce(uri: ParsedUri, initial: boolean, inApp: boolean): [Promise<AdtoLinkClick>, boolean] {
+  /** A duplicate shares both the resolution and its original arrival number.
+   *  The cold-start URL can arrive twice, and again from getInitialLink. */
+  private processOnce(uri: ParsedUri, initial: boolean, inApp: boolean, arrival: LinkArrival): [LinkResult, boolean] {
     const key = uri.raw;
     if (!this.linkDeduper.shouldProcess(key, initial, this.deps.now())) {
       const seen = this.linkResults.get(key);
       if (seen) return [seen, true];
       const parsed = this.parseLink(uri);
       return [
-        Promise.resolve(
-          makeLinkClick({ originalUrl: key, slug: parsed?.slug ?? 'unknown', username: parsed?.username ?? 'unknown', inApp }),
-        ),
+        {
+          arrival,
+          processing: Promise.resolve(
+            makeLinkClick({ originalUrl: key, slug: parsed?.slug ?? 'unknown', username: parsed?.username ?? 'unknown', inApp }),
+          ),
+        },
         true,
       ];
     }
-    const processing = this.processLink(uri, inApp);
-    this.linkResults.set(key, processing);
+    const result = { arrival, processing: this.processLink(uri, inApp) };
+    this.linkResults.set(key, result);
     while (this.linkResults.size > MAX_LINK_RESULTS) this.linkResults.delete(this.linkResults.keys().next().value as string);
-    return [processing, false];
+    return [result, false];
   }
 
   private async processLink(uri: ParsedUri, inApp: boolean): Promise<AdtoLinkClick> {
@@ -629,6 +711,8 @@ export class AdtoSdk {
     void this.reportAppOpen(username, slug, clickId, receivedAt);
   }
 
+  /** Only reports were parked. The click already received its arrival
+   *  number and was emitted, so replay cannot change delivery order. */
   private async replayParkedLinks(): Promise<void> {
     const parked = this.parkedLinks;
     this.parkedLinks = [];

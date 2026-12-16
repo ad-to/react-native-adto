@@ -383,6 +383,464 @@ describe('events', () => {
   });
 });
 
+describe('a link nobody was listening for yet', () => {
+  const launch = 'https://demo.adto.app/spring';
+  const later = 'https://demo.adto.app/summer';
+  let now: number;
+  let clicks: AdtoLinkClick[];
+  const record = (into: AdtoLinkClick[] = clicks) => sdk.onLinkClick((c) => into.push(c));
+  const slugs = (of: AdtoLinkClick[] = clicks) => of.map((c) => c.slug);
+  /** Opened by [launch], initialized, with no listener. */
+  const launched = async () => {
+    h.initialLink = launch;
+    await sdk.initialize(config);
+    await h.settle();
+  };
+
+  /** Delay only the first resolution, so another tap can finish before it. */
+  const delaySpring = () => {
+    let answer!: () => void;
+    const slow = new Promise<void>((resolve) => (answer = resolve));
+    h.answer = async (sent) => {
+      if (sent.path === '/api/v1/resolve/demo/spring') {
+        h.answer = null;
+        await slow;
+      }
+      return undefined;
+    };
+    return answer;
+  };
+
+  const delayLaunchRead = async () => {
+    const env = h.environment();
+    sdk = h.sdk({ environment: () => env });
+    let finish!: (url: string) => void;
+    env.linking!.getInitialURL = () => new Promise((resolve) => (finish = resolve));
+    const initialized = sdk.initialize(config);
+    await h.settle();
+    return { finish, initialized };
+  };
+
+  beforeEach(() => {
+    now = Date.now();
+    h.clock = () => now;
+    clicks = [];
+  });
+
+  it('the first listener gets the launch link once, after onLinkClick returns', async () => {
+    await launched();
+    record();
+    expect(clicks).toHaveLength(0);
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+    expect(h.bodies('/api/v1/clicks')).toHaveLength(1);
+  });
+
+  it('a second listener does not get it, added with the first or after it', async () => {
+    await launched();
+    record();
+    const second: AdtoLinkClick[] = [];
+    record(second);
+    await h.settle();
+    const third: AdtoLinkClick[] = [];
+    record(third);
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+    expect(second).toHaveLength(0);
+    expect(third).toHaveLength(0);
+  });
+
+  it('a listener subscribed before initialize gets it once, and nothing is kept', async () => {
+    const early = record();
+    await launched();
+    early.remove();
+    const second: AdtoLinkClick[] = [];
+    record(second);
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+    expect(second).toHaveLength(0);
+  });
+
+  it('can be delivered just before 60 seconds from when it was held', async () => {
+    const answer = delaySpring();
+    h.initialLink = launch;
+    const initialized = sdk.initialize(config);
+    await h.settle();
+    now += 5_000;
+    answer();
+    await initialized;
+    now += 59_999;
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+  });
+
+  it('expires at exactly 60 seconds', async () => {
+    await launched();
+    now += 60_000;
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('checks expiry again when the delivery microtask runs', async () => {
+    await launched();
+    now += 59_999;
+    record();
+    now++;
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('is dropped after 60 seconds', async () => {
+    await launched();
+    now += 60_001;
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('is not delivered again after getInitialLink returned it', async () => {
+    await launched();
+    expect((await sdk.getInitialLink())?.slug).toBe('spring');
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('a later link replaces it', async () => {
+    await launched();
+    h.open(later);
+    await h.settle();
+    expect((await sdk.getInitialLink())?.slug).toBe('spring');
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('a later link stays when the launch link finishes resolving after it', async () => {
+    const answer = delaySpring();
+    h.initialLink = launch;
+    const initialized = sdk.initialize(config);
+    await h.settle();
+    h.open(later);
+    await h.settle();
+    answer();
+    await initialized;
+    await h.settle();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('orders the launch before a tap that arrives while the platform is reading the launch URL', async () => {
+    const { finish, initialized } = await delayLaunchRead();
+    h.open(later);
+    await h.settle();
+    finish(launch);
+    await initialized;
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('does not hold a slow tap after a newer tap reached a listener that has since left', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    const early = record();
+    h.open(launch);
+    h.open(later);
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+    early.remove();
+    answer();
+    await h.settle();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('still emits both taps to a listener present throughout resolution', async () => {
+    record();
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    h.open(launch);
+    h.open(later);
+    await h.settle();
+    answer();
+    await h.settle();
+    expect(slugs()).toEqual(['summer', 'spring']);
+  });
+
+  it('does not hold a slow tap after the newer held tap was consumed', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    h.open(launch);
+    h.open(later);
+    await h.settle();
+    const first = record();
+    await h.settle();
+    first.remove();
+    answer();
+    await h.settle();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('a pending launch read cannot consume a newer tap on the same URL', async () => {
+    const answer = delaySpring();
+    h.initialLink = launch;
+    const initialized = sdk.initialize(config);
+    await h.settle();
+    const read = sdk.getInitialLink();
+    await h.settle();
+    now += 11_000;
+    h.open(launch);
+    await h.settle();
+    answer();
+    await initialized;
+    const initial = await read;
+    expect(initial?.receivedAt.getTime()).toBe(now - 11_000);
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+    expect(clicks[0].receivedAt.getTime()).toBe(now);
+    expect(await sdk.getInitialLink()).toBe(clicks[0]);
+  });
+
+  it('getInitialLink consumes the latest tap on the launch URL when it returns that tap', async () => {
+    await launched();
+    now += 11_000;
+    h.open(launch);
+    await h.settle();
+    expect((await sdk.getInitialLink())?.receivedAt.getTime()).toBe(now);
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('handleUrl returns the click without holding it and clears an older held link', async () => {
+    await launched();
+    expect((await sdk.handleUrl(later))?.slug).toBe('summer');
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('a tap that resolves after a newer handleUrl return is not held', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    h.open(launch);
+    await sdk.handleUrl(later);
+    answer();
+    await h.settle();
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('a slow handleUrl leaves a newer held tap alone', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    const inApp = sdk.handleUrl(launch);
+    h.open(later);
+    await h.settle();
+    answer();
+    expect((await inApp)?.slug).toBe('spring');
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+  });
+
+  it('handleUrl returning an already held click consumes that click', async () => {
+    await launched();
+    expect((await sdk.handleUrl(launch))?.slug).toBe('spring');
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('removing and re-adding the same callback cannot reclaim its cancelled replay', async () => {
+    await launched();
+    const a = jest.fn();
+    sdk.onLinkClick(a).remove();
+    record();
+    sdk.onLinkClick(a);
+    await h.settle();
+    expect(a).not.toHaveBeenCalled();
+    expect(slugs()).toEqual(['spring']);
+  });
+
+  it('a listener removed before delivery leaves it for the next one, still for 60 seconds', async () => {
+    await launched();
+    record().remove();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+    const next: AdtoLinkClick[] = [];
+    record(next);
+    await h.settle();
+    expect(slugs(next)).toEqual(['spring']);
+  });
+
+  it('a listener removed before delivery does not restart the 60 seconds', async () => {
+    await launched();
+    now += 40_000;
+    record().remove();
+    await h.settle();
+    now += 20_001;
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('is dropped once a newer link reached a listener', async () => {
+    await launched();
+    const removed = record();
+    const second: AdtoLinkClick[] = [];
+    const listening = record(second);
+    removed.remove();
+    await h.settle();
+    h.open(later);
+    await h.settle();
+    listening.remove();
+    record();
+    await h.settle();
+    expect(slugs(second)).toEqual(['summer']);
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('a skipped repeat is not kept', async () => {
+    const early = record();
+    await launched();
+    early.remove();
+    h.open(launch);
+    await h.settle();
+    const second: AdtoLinkClick[] = [];
+    record(second);
+    await h.settle();
+    expect(second).toHaveLength(0);
+  });
+
+  it('an error is not kept and does not replace a link', async () => {
+    await launched();
+    h.open('istoria://products/43');
+    await h.settle();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+  });
+
+  it('a sensitive URL cannot replace a held link', async () => {
+    await launched();
+    h.open('fb1234567890://authorize/#access_token=secret');
+    await h.settle();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['spring']);
+  });
+
+  it('does not hold an Android launch from history', async () => {
+    h.native.getLaunchInfo = async () => ({ fromHistory: true, hasIntentData: true });
+    await launched();
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('replaying parked reports does not replace a newer held click', async () => {
+    h.initialLink = launch;
+    await sdk.initialize({ ...config, enabled: false });
+    h.open(later);
+    await h.settle();
+    await sdk.setEnabled(true);
+    await h.settle(40);
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+    expect(h.bodies('/api/v1/clicks')).toHaveLength(2);
+  });
+
+  it('with collection off it is kept the same way, and setEnabled(true) does not deliver it again', async () => {
+    h.initialLink = launch;
+    await sdk.initialize({ ...config, enabled: false });
+    record();
+    await h.settle();
+    await sdk.setEnabled(true);
+    await h.settle(40);
+    expect(slugs()).toEqual(['spring']);
+  });
+
+  it('dispose clears the held click itself', async () => {
+    await launched();
+    expect(sdk).toHaveProperty('heldClick.click.slug', 'spring');
+    await sdk.dispose();
+    expect(sdk).toHaveProperty('heldClick', null);
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('a link still resolving at dispose cannot reach a new listener', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    h.open(launch);
+    await h.settle();
+    await sdk.dispose();
+    record();
+    answer();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('disposal during the platform launch read invalidates the pending link', async () => {
+    const { finish, initialized } = await delayLaunchRead();
+    await sdk.dispose();
+    record();
+    finish(launch);
+    await initialized;
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('dispose cancels an in-flight handleUrl return and emission', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    const inApp = sdk.handleUrl(launch);
+    await sdk.dispose();
+    record();
+    answer();
+    expect(await inApp).toBeNull();
+    expect(clicks).toHaveLength(0);
+  });
+
+  it('dispose cancels a launch read sharing a pending resolution', async () => {
+    const answer = delaySpring();
+    h.initialLink = launch;
+    const initialized = sdk.initialize(config);
+    await h.settle();
+    const read = sdk.getInitialLink();
+    await h.settle();
+    await sdk.dispose();
+    answer();
+    await initialized;
+    expect(await read).toBeNull();
+  });
+
+  it('a link still resolving at dispose is not kept', async () => {
+    await sdk.initialize(config);
+    const answer = delaySpring();
+    h.open(launch);
+    await h.settle();
+    await sdk.dispose();
+    answer();
+    await h.settle();
+    record();
+    await h.settle();
+    expect(clicks).toHaveLength(0);
+  });
+});
+
 describe('consent mode', () => {
   const waiting = { ...config, enabled: false };
 

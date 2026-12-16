@@ -23,7 +23,8 @@ export default function App() {
       setStatus('Set EXPO_PUBLIC_ADTO_API_KEY to an SDK key (adto_pub_…) and restart.');
       return;
     }
-    // Subscribe before initialize: the link that opened the app arrives during it.
+    // Subscribe before initialize. If nothing was listening, the first listener
+    // can still get the launch link within 60 seconds unless a newer tap replaces it.
     const clicks = Adto.onLinkClick((click) => {
       setLastClick(click);
       // Route on the link: adto_deeplink first, then the link's own deep-link path.
