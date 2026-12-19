@@ -4,7 +4,13 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [1.1.1] - 2026-12-20
+
+### Changed
+
+- **The npm listing names Firebase Dynamic Links.** The package's description and keywords on
+  npm and GitHub now say it is a Firebase Dynamic Links alternative, so a search for one finds
+  this SDK. Nothing in the code changed.
 
 ### Fixed
 
@@ -12,6 +18,8 @@ All notable changes to react-native-adto are documented here. The format follows
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
   A newer click takes precedence even if it resolves first. `getInitialLink()` consumes only
   the click it returns, `handleUrl()` clicks are never replayed, and `dispose()` cancels pending delivery.
+  Route on the listener or on what `getInitialLink()` returns, not both: a listener that was
+  already subscribed receives the click and `getInitialLink()` returns it as well.
 - **A response whose body stalls no longer hangs the SDK.** The request timeout covers the body
   as well as the headers. With `expo/fetch`, the default from Expo SDK 56, a server or proxy that
   sent the headers and then nothing left `initialize`, `flush`, `logout` and `dispose` pending,
