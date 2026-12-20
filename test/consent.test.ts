@@ -1,0 +1,390 @@
+import type { AdtoSdk } from '../src/Adto';
+import { AdtoError } from '../src/errors';
+import { setNativeModuleForTest } from '../src/internal/native';
+import { memoryFiles } from '../src/internal/storage';
+import { config, Harness, wire } from './harness';
+
+const state = '.adto_sdk_state.json';
+const queue = '.adto_event_queue.jsonl';
+const waiting = { ...config, enabled: false };
+const installs = '/api/v1/app-installs';
+const launch = 'https://demo.adto.app/spring';
+let h: Harness;
+let sdk: AdtoSdk;
+
+function gate() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => (release = resolve));
+  return { wait, release };
+}
+
+beforeEach(() => {
+  h = new Harness();
+  sdk = h.sdk();
+});
+
+afterEach(async () => {
+  await sdk.dispose();
+  setNativeModuleForTest(null);
+});
+
+it('stops immediately, forgets customer, open and screen, and ignores activity until enabled again', async () => {
+  h.initialLink = launch;
+  await sdk.initialize(config);
+  await h.settle();
+  await sdk.identify({ customerId: 'old' });
+  await sdk.trackScreenView('old');
+  const identifying = sdk.identify({ customerId: 'in-flight' });
+  const denial = sdk.setEnabled(false);
+  const enabled = sdk.isEnabled();
+  await Promise.all([identifying, denial, sdk.trackEvent('same-turn')]);
+  await sdk.identify({ customerId: 'hidden' });
+  await sdk.trackConversion({ revenue: 2 });
+  await sdk.trackScreenView('hidden');
+  expect(await enabled).toBe(false);
+  expect(h.files.files.get(queue)).toBe('');
+  const saved = JSON.parse(h.files.files.get(state)!);
+  for (const key of ['customer_id', 'last_identify', 'last_open']) expect(saved).not.toHaveProperty(key);
+  await sdk.setEnabled(true);
+  await h.settle();
+  await sdk.trackScreenView('new');
+  await sdk.flush();
+  expect(h.events().map((event) => event.event_name)).toEqual(['new']);
+  for (const key of ['customer_id', 'open_slug', 'metadata']) expect(h.events()[0]).not.toHaveProperty(key);
+});
+
+it('routes links locally during denial without parking them for a later yes', async () => {
+  await sdk.initialize(waiting);
+  await sdk.setEnabled(false);
+  h.open(launch);
+  expect(await sdk.handleUrl('https://demo.adto.app/summer')).toMatchObject({ slug: 'summer', linkResolution: null });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.bodies('/api/v1/clicks')).toEqual([]);
+  expect(h.bodies('/api/v1/app-opens')).toEqual([]);
+});
+
+it('reports two failed writes, keeps the queue untouched and blocks a racing enable until a successful opt-out', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('pending');
+  const write = h.files.write;
+  const attempts: string[] = [];
+  h.files.write = async (name) => {
+    attempts.push(name);
+    if (attempts.length === 1) throw new Error('disk full');
+    return false;
+  };
+  const results = await Promise.allSettled([sdk.setEnabled(false), sdk.setEnabled(true)]);
+  for (const result of results) {
+    expect(result).toMatchObject({ status: 'rejected', reason: expect.any(AdtoError) });
+    expect(result).toMatchObject({ reason: { type: 'configuration' } });
+  }
+  await sdk.trackEvent('hidden');
+  expect(attempts).toEqual([state, state]);
+  expect(h.files.files.get(queue)).toContain('pending');
+  expect(await sdk.isEnabled()).toBe(false);
+  h.files.write = write;
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events()).toEqual([]);
+});
+
+it('waits for a successful retry before clearing and for the clear before enabling', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('pending');
+  const write = h.files.write;
+  const retry = gate();
+  const clear = gate();
+  const attempts: string[] = [];
+  h.files.write = async (name, data) => {
+    attempts.push(name);
+    if (attempts.length === 1) return false;
+    if (attempts.length === 2) await retry.wait;
+    if (name === queue) await clear.wait;
+    return write(name, data);
+  };
+  const both = Promise.all([sdk.setEnabled(false), sdk.setEnabled(true)]);
+  await h.settle();
+  const beforeSave = [...attempts];
+  retry.release();
+  await h.settle();
+  const beforeClear = [...attempts];
+  clear.release();
+  await both;
+  await h.settle();
+  expect(beforeSave).toEqual([state, state]);
+  expect(beforeClear).toEqual([state, state, queue]);
+  expect(await sdk.isEnabled()).toBe(true);
+  expect(h.events()).toEqual([]);
+});
+
+it('restarts from the files just after saving denial and discards the interrupted queue unread', async () => {
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'pending' });
+  const write = h.files.write;
+  let snapshot: Record<string, string> = {};
+  h.files.write = async (name, data) => {
+    const ok = await write(name, data);
+    if (name === state && JSON.parse(data).enabled === false) snapshot = Object.fromEntries(h.files.files);
+    return ok;
+  };
+  await sdk.setEnabled(false);
+  await sdk.dispose();
+  expect(snapshot[queue]).toContain('pending');
+  h.files = memoryFiles(snapshot);
+  const read = jest.spyOn(h.files, 'read');
+  sdk = h.sdk();
+  await sdk.initialize(config);
+  expect(await sdk.isEnabled()).toBe(false);
+  expect(read).not.toHaveBeenCalledWith(queue);
+  await sdk.trackEvent('still-denied');
+  expect(h.files.files.get(queue)).toBe('');
+  expect(JSON.parse(snapshot[state])).toEqual({ enabled: false });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events()).toEqual([]);
+});
+
+it('rejects failed cleanup after saving denial, including on startup, then recovers on retry', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('pending');
+  const write = h.files.write;
+  h.files.write = async (name, data) => (name === queue ? false : write(name, data));
+  await expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
+  expect(JSON.parse(h.files.files.get(state)!)).toEqual({ enabled: false });
+  await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+  expect(await sdk.isEnabled()).toBe(false);
+  await sdk.dispose();
+  sdk = h.sdk();
+  await expect(sdk.initialize(config)).rejects.toMatchObject({ type: 'configuration' });
+  expect(h.paths).toEqual([]);
+  h.files.write = write;
+  await sdk.initialize(config);
+  expect(h.files.files.get(queue)).toBe('');
+  expect(await sdk.isEnabled()).toBe(false);
+});
+
+it('removes context and events an older SDK kept under a saved denial', async () => {
+  h.files.files.set(state, JSON.stringify({ enabled: false, customer_id: 'old', last_identify: 'old', install_id: 'keep' }));
+  h.files.files.set(queue, '{"type":"custom","event_name":"old"}\n');
+  await sdk.initialize(config);
+  expect(JSON.parse(h.files.files.get(state)!)).toEqual({ enabled: false, install_id: 'keep' });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events()).toEqual([]);
+});
+
+it('serializes queue writes so a delayed enqueue cannot overwrite the clear', async () => {
+  await sdk.initialize(waiting);
+  const write = h.files.write;
+  const pending = gate();
+  h.files.write = async (name, data) => {
+    if (name === queue && data) await pending.wait;
+    return write(name, data);
+  };
+  const tracking = sdk.trackEvent('old');
+  await h.settle();
+  const denial = sdk.setEnabled(false);
+  await h.settle();
+  pending.release();
+  await Promise.all([tracking, denial]);
+  expect(h.files.files.get(queue)).toBe('');
+});
+
+it('deduplicates only the latest pending identity and stamps A after switching from A to B and back', async () => {
+  await sdk.initialize(waiting);
+  for (const customerId of ['A', 'B', 'A', 'A']) await sdk.identify({ customerId });
+  await sdk.trackEvent('cart');
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events().map((e) => e.customer_id)).toEqual(['A', 'B', 'A', 'A']);
+  expect(h.events()[3].event_name).toBe('cart');
+});
+
+it('checks the saved queue after a restart, including changes of contact details and logout', async () => {
+  const identity = { customerId: 'A', name: 'first' };
+  await sdk.initialize(waiting);
+  await sdk.identify(identity);
+  await sdk.dispose();
+  sdk = h.sdk();
+  await sdk.initialize(waiting);
+  await Promise.all([sdk.identify(identity), sdk.identify(identity)]);
+  await sdk.identify({ ...identity, name: 'changed' });
+  await sdk.logout();
+  await sdk.identify({ ...identity, name: 'changed' });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events().map((e) => e.name)).toEqual(['first', 'changed', 'changed']);
+});
+
+it('deduplicates simultaneous identical calls when enabled and remembers the identity across launches', async () => {
+  await sdk.initialize(config);
+  const identity = { customerId: 'A' };
+  await Promise.all([sdk.identify(identity), sdk.identify(identity)]);
+  await sdk.dispose();
+  sdk = h.sdk();
+  await sdk.initialize(config);
+  await sdk.identify(identity);
+  await sdk.flush();
+  expect(h.events()).toHaveLength(1);
+});
+
+it('drops a batch waiting for the install even when consent returns before the response', async () => {
+  const install = gate();
+  h.answer = async (r) => {
+    if (r.path === installs) await install.wait;
+    return undefined;
+  };
+  const init = sdk.initialize(config);
+  await h.settle();
+  await sdk.trackEvent('old');
+  const flush = sdk.flush();
+  await h.settle();
+  expect(h.bodies(installs)).toHaveLength(1);
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  install.release();
+  await Promise.all([init, flush]);
+  await h.settle();
+  await sdk.trackEvent('fresh');
+  await sdk.flush();
+  expect(h.events().map((e) => e.event_name)).toEqual(['fresh']);
+});
+
+it('does not send clicks or opens waiting for device reads during link resolution', async () => {
+  h.deviceId = null;
+  await sdk.initialize(config);
+  await h.settle();
+  const device = gate();
+  h.native.getDeviceId = async () => {
+    await device.wait;
+    return 'old';
+  };
+  h.open(launch);
+  await h.settle();
+  expect(h.paths).toContain('GET /api/v1/resolve/demo/spring');
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  device.release();
+  await h.settle();
+  expect(h.bodies('/api/v1/clicks')).toEqual([]);
+  expect(h.bodies('/api/v1/app-opens')).toEqual([]);
+});
+
+it.each([true, false])('cancels custom-domain lookup results after denial (parked %s)', async (parked) => {
+  const url = 'https://go.acme.app/spring';
+  if (parked) h.initialLink = url;
+  await sdk.initialize({ ...config, enabled: !parked, linkDomains: ['go.acme.app'] });
+  const account = gate();
+  h.answer = async (r) => {
+    if (r.path !== '/api/v1/sdk-config') return undefined;
+    await account.wait;
+    return { body: wire('sdk-config') };
+  };
+  if (parked) await sdk.setEnabled(true);
+  else h.open(url);
+  await h.settle();
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  account.release();
+  await h.settle();
+  expect(h.paths.filter((p) => /clicks|app-opens|resolve/.test(p))).toEqual([]);
+});
+
+it.each([401, 503])('does not retry an install refused with %i after denial', async (status) => {
+  const reply = gate();
+  h.answer = async (r) => {
+    if (r.path !== installs) return undefined;
+    await reply.wait;
+    return { status, body: '{"error":{"code":"stale_timestamp"}}', headers: { 'retry-after': '0' } };
+  };
+  const init = sdk.initialize(config);
+  await h.settle();
+  await sdk.setEnabled(false);
+  h.serverClock = () => Date.now() + 3600000;
+  reply.release();
+  await init;
+  expect(h.bodies(installs)).toHaveLength(1);
+});
+
+it('cancels a retry already sleeping in install backoff', async () => {
+  h.responses[installs] = { status: 503, body: 'busy', headers: { 'retry-after': '1' } };
+  const init = sdk.initialize(config);
+  await h.settle();
+  expect(h.bodies(installs)).toHaveLength(1);
+  await sdk.setEnabled(false);
+  await init;
+  expect(h.bodies(installs)).toHaveLength(1);
+});
+
+it('registers afresh when consent returns during install reads', async () => {
+  const ad = gate();
+  let first = true;
+  const init = sdk.initialize({
+    ...config,
+    advertisingIdProvider: async () => {
+      if (!first) return { id: 'fresh' };
+      first = false;
+      await ad.wait;
+      return { id: 'old' };
+    },
+  });
+  await h.settle();
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  ad.release();
+  await init;
+  await h.settle();
+  expect(h.bodies(installs).map((body) => body.ad_id)).toEqual(['fresh']);
+});
+
+it('ends opted out when the opt-out follows an enable in the same turn', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('old');
+  await Promise.all([sdk.setEnabled(true), sdk.setEnabled(false)]);
+  await h.settle();
+  expect(await sdk.isEnabled()).toBe(false);
+  expect(JSON.parse(h.files.files.get(state)!)).toMatchObject({ enabled: false });
+  expect(h.files.files.get(queue)).toBe('');
+  expect(h.paths).not.toContain('POST /api/v1/events');
+});
+
+it('does not report a launch link that was still being read across an opt-out', async () => {
+  const read = gate();
+  const environment = h.environment;
+  h.environment = () => {
+    const env = environment();
+    return { ...env, linking: { ...env.linking!, getInitialURL: () => read.wait.then(() => launch) } };
+  };
+  sdk = h.sdk();
+  const init = sdk.initialize(config);
+  await h.settle();
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  read.release();
+  await init;
+  await h.settle();
+  expect(h.paths.filter((p) => /clicks|app-opens|resolve/.test(p))).toEqual([]);
+});
+
+it('does not send a claim again after a clock refusal once opted out', async () => {
+  await sdk.initialize(config);
+  await h.settle();
+  const claim = '/api/v1/app-installs/';
+  const reply = gate();
+  h.answer = async (r) => {
+    if (!r.path.startsWith(claim)) return undefined;
+    await reply.wait;
+    return { status: 401, body: '{"error":{"code":"stale_timestamp"}}' };
+  };
+  sdk.handlePastedUrl(`${launch}?adto_click=abcdefgh12345678`);
+  await h.settle();
+  const claims = () => h.paths.filter((p) => p.endsWith('/claim')).length;
+  expect(claims()).toBe(1);
+  await sdk.setEnabled(false);
+  h.serverClock = () => Date.now() + 3600000;
+  reply.release();
+  await h.settle();
+  expect(claims()).toBe(1);
+});

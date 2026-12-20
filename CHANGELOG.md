@@ -4,10 +4,19 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [Unreleased]
+
+### Changed
+
+- `setEnabled(false)` is now an opt-out. It discards the queued events, held link reports, the customer, the last link open and the previous screen, and drops tracking and identity calls until `setEnabled(true)`. Before, it kept them and sent them later.
+- `setEnabled(false)` rejects with an `AdtoError` of type `configuration` when the choice could not be saved or the queued events could not be cleared. Collection stays off.
+- Under a saved opt-out, `initialize` discards what an earlier launch or an older SDK left, and rejects if it cannot.
+- Before the first consent answer, an `identify` the same as the latest queued one is not queued again.
 
 ### Fixed
 
+- Nothing waiting on a read, a retry or a link lookup is sent after an opt-out: event batches, clicks, opens, install retries, claims and clock-correction resends.
+- The Android library's version matched an older release; it is now the package's.
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
   A newer click takes precedence even if it resolves first. `getInitialLink()` consumes only

@@ -280,13 +280,40 @@ await Adto.initialize({ apiKey: 'adto_pub_your_sdk_key', enabled: false });
 await Adto.setEnabled(true);
 ```
 
-While collection is off, the SDK sends nothing on its own and never reads the pasteboard: events
-wait on the phone, and the install and the link that opened the app are reported once the user
-agrees. Calls your app makes itself, such as `createLink()`, still go out.
+Until the user's first choice, the SDK sends nothing on its own and never reads the pasteboard:
+events (including `identify`) wait on the phone for up to 7 days, up to 10 link reports wait in
+memory, and `setEnabled(true)` sends them and registers the install. Calls your app makes itself,
+such as `createLink()`, still go out.
 
 `enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved on
-the phone and wins over `enabled` on every later launch. `setEnabled(false)` turns collection off
-again. More: [Events](https://docs.adto.app/sdk/events/) and
+the phone and wins over `enabled` on every later launch.
+
+`setEnabled(false)` is an opt-out. Collection stops at once, the choice is saved, and then the SDK
+discards the queued events, the held link reports, the customer, the last link open and the
+previous screen. Until you call `setEnabled(true)`:
+
+- `identify`, `logout` and the track calls do nothing;
+- links still reach `onLinkClick` as parsed, but are neither reported nor resolved;
+- the SDK starts and repeats no request of its own (one already sent can finish).
+
+Turning collection on again sends nothing from before or during the opt-out. Call `identify` again
+to name the customer.
+
+Handle the error: `setEnabled(false)` rejects with an `AdtoError` of type `configuration` when the
+phone's storage could not save the opt-out (tried twice) or clear the queued events. Collection
+stays off while the app runs, and `setEnabled(true)` rejects too until `setEnabled(false)`
+succeeds. An opt-out that was never saved is lost on restart. A saved one is finished by the next
+`initialize`, which rejects if the clearing fails again.
+
+```ts
+try {
+  await Adto.setEnabled(false);
+} catch (e) {
+  // Collection is off for now. Try again.
+}
+```
+
+More: [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
 
 ## Create links
