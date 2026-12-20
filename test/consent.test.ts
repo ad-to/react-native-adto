@@ -8,6 +8,7 @@ const state = '.adto_sdk_state.json';
 const queue = '.adto_event_queue.jsonl';
 const waiting = { ...config, enabled: false };
 const installs = '/api/v1/app-installs';
+const marker = '.adto_logout.json';
 const launch = 'https://demo.adto.app/spring';
 let h: Harness;
 let sdk: AdtoSdk;
@@ -394,6 +395,13 @@ describe('a saved choice that cannot be read', () => {
   const stored = '{"type":"custom","event_name":"old"}\n';
   let disk: Map<string, string>;
   let failing: boolean;
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => warn.mockRestore());
 
   /** The SDK on the native module's state files, as on a phone. */
   function launchOn(os: string, saved: string | null = denial): AdtoSdk {
@@ -408,6 +416,7 @@ describe('a saved choice that cannot be read', () => {
       disk.set(name, contents);
       return true;
     };
+    h.native.deleteState = async (name) => disk.delete(name);
     return restart();
   }
 
@@ -476,7 +485,8 @@ describe('a saved choice that cannot be read', () => {
     await sdk.flush();
     await h.settle();
     expect(await sdk.isEnabled()).toBe(true);
-    expect(h.events().map((e) => e.event_name)).toEqual(['same-turn', 'new']);
+    // Made while the stored events were still being cleared: ignored.
+    expect(h.events().map((e) => e.event_name)).toEqual(['new']);
     for (const event of h.events()) expect(event).not.toHaveProperty('customer_id');
     expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: true });
   });
@@ -490,23 +500,302 @@ describe('a saved choice that cannot be read', () => {
     expect(h.paths).toEqual([]);
   });
 
-  it('does not save a yes while the stored events cannot be cleared', async () => {
+  it('refuses a yes while the stored events cannot be cleared, stays off and takes a later one', async () => {
     launchOn('ios');
     failing = true;
     await sdk.initialize(config);
     const write = h.native.writeState!;
     h.native.writeState = async (name, contents) => (name === queue ? false : write(name, contents));
-    await sdk.setEnabled(true);
-    await h.settle();
+    await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+    expect(await sdk.isEnabled()).toBe(false);
+    await sdk.identify({ customerId: 'A' });
+    await sdk.trackEvent('hidden');
     h.open(launch);
-    await sdk.setEnabled(true);
+    await sdk.flush();
     await h.settle();
+    expect(h.paths).toEqual([]);
     expect(disk.get(state)).toBe(denial);
     expect(disk.get(queue)).toBe(stored);
-    expect(h.events()).toEqual([]);
+
+    h.native.writeState = write;
+    await sdk.setEnabled(true);
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: true });
+    expect(JSON.parse(disk.get(state)!)).not.toHaveProperty('customer_id');
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().map((e) => e.event_name)).toEqual(['new']);
+    expect(disk.get(queue)).toBe('');
+  });
+
+  it('collects after a yes whose save fails, the stored events being gone', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    const write = h.native.writeState!;
+    h.native.writeState = async (name, contents) => (name === state ? false : write(name, contents));
+    await sdk.setEnabled(true);
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(disk.get(queue)).toBe('');
+  });
+
+  it.each(['{"enabled":false,"customer_id":"ol', '{ "enabled" : false, "install_id": "ke'])(
+    'applies the denial a cut-short file still names: %j',
+    async (saved) => {
+      launchOn('android', saved);
+      await sdk.initialize(config);
+      await h.settle();
+      expect(await sdk.isEnabled()).toBe(false);
+      expect(JSON.parse(disk.get(state)!)).toEqual({ enabled: false });
+      expect(disk.get(queue)).toBe('');
+      await sdk.setEnabled(true);
+      await h.settle();
+      await sdk.flush();
+      expect(h.events()).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('applies the yes a cut-short file still names', async () => {
+    launchOn('android', '{"enabled":true,"customer_id":"ol');
+    await sdk.initialize({ ...config, enabled: false });
+    expect(await sdk.isEnabled()).toBe(true);
+    await h.settle();
+    await sdk.flush();
+    expect(h.events().map((e) => e.event_name)).toEqual(['old']);
+    expect(h.bodies(installs)).toHaveLength(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps an empty file off on every start and says it is corrupt', async () => {
+    launchOn('android', '');
+    for (let start = 1; start <= 3; start++) {
+      if (start > 1) restart();
+      await sdk.initialize(config);
+      expect(await sdk.isEnabled()).toBe(false);
+      h.appStateChange('active');
+      await h.settle();
+      expect(warn).toHaveBeenCalledTimes(start);
+      expect(warn).toHaveBeenLastCalledWith(expect.stringContaining('corrupt'));
+      await sdk.dispose();
+    }
+    expect(h.paths).toEqual([]);
+    expect(disk.get(state)).toBe('');
+    expect(disk.get(queue)).toBe(stored);
+  });
+
+  it('warns once of a read error with debug logging off', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    h.appStateChange('active');
+    await h.settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be read'));
+  });
+
+  const named = JSON.stringify({ enabled: true, customer_id: 'old', last_identify: 'old', install_id: 'keep' });
+
+  it('records a logout made while unreadable and applies it at the next start that can read', async () => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    await sdk.identify({ customerId: 'ignored' });
+    expect(disk.get(state)).toBe(named);
+    expect(disk.has(marker)).toBe(true);
+    await sdk.dispose();
+
+    failing = false;
+    await restart().initialize(config);
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).not.toHaveProperty('customer_id');
+    const saved = JSON.parse(disk.get(state)!);
+    expect(saved).toMatchObject({ enabled: true });
+    expect(saved).not.toHaveProperty('customer_id');
+    expect(saved).not.toHaveProperty('last_identify');
+    expect(disk.has(marker)).toBe(false);
+  });
+
+  it('keeps the logout record until the state without the customer is saved', async () => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    await sdk.dispose();
+    failing = false;
+    const write = h.native.writeState!;
+    h.native.writeState = async (name, contents) => (name === state ? false : write(name, contents));
+    await restart().initialize(config);
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).not.toHaveProperty('customer_id');
+    expect(disk.has(marker)).toBe(true);
+  });
+
+  it('drops the logout record once a new yes replaces the stored state, so a later customer stays', async () => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    await sdk.setEnabled(true);
+    expect(disk.has(marker)).toBe(false);
+    await sdk.identify({ customerId: 'next' });
+    await sdk.dispose();
+    failing = false;
+    await restart().initialize(config);
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ customer_id: 'next' });
+  });
+
+  it.each(['ios', 'android'])('on %s reads again in the foreground and applies a saved denial', async (os) => {
+    launchOn(os);
+    failing = true;
+    await sdk.initialize(config);
+    failing = false;
+    h.appStateChange('background');
+    await h.settle();
+    expect(disk.get(queue)).toBe(stored);
+    h.appStateChange('active');
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(JSON.parse(disk.get(state)!)).toEqual({ enabled: false, install_id: 'keep' });
+    expect(disk.get(queue)).toBe('');
+    h.open(launch);
+    await sdk.flush();
+    await h.settle();
+    expect(h.paths).toEqual([]);
+  });
+
+  it.each(['ios', 'android'])('on %s reads again in the foreground and collects under a saved yes', async (os) => {
+    launchOn(os, named);
+    failing = true;
+    await sdk.initialize(config);
+    h.appStateChange('active');
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(h.paths).toEqual([]);
+
+    failing = false;
+    h.appStateChange('active');
+    h.appStateChange('active');
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(h.bodies(installs)).toHaveLength(1);
+    expect(h.events().map((e) => e.event_name)).toEqual(['old']);
+    h.open(launch);
+    await h.settle();
+    expect(h.bodies('/api/v1/app-opens')).toHaveLength(1);
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).toMatchObject({ customer_id: 'old' });
+  });
+
+  it('applies a logout made while unreadable when the foreground read succeeds', async () => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    failing = false;
+    h.appStateChange('active');
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).not.toHaveProperty('customer_id');
+    expect(disk.has(marker)).toBe(false);
+  });
+
+  it('keeps an answer given while the foreground read is under way', async () => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    failing = false;
+    const slow = holdRead(state);
+    h.appStateChange('active');
+    await h.settle();
+    await sdk.setEnabled(false);
+    slow.release();
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(JSON.parse(disk.get(state)!)).toEqual({ enabled: false });
+    expect(h.paths).toEqual([]);
+  });
+
+  /** The next reads of [file] answer, with what it holds when asked, only
+   *  once released. */
+  function holdRead(file: string) {
+    const read = h.native.readState!;
+    const slow = gate();
+    h.native.readState = async (name) => {
+      const held = read(name);
+      if (name === file) await slow.wait;
+      return held;
+    };
+    return slow;
+  }
+
+  it.each([state, marker])('applies a logout made while the foreground read of %s is under way', async (file) => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    failing = false;
+    const slow = holdRead(file);
+    h.appStateChange('active');
+    await h.settle();
+    await sdk.logout();
+    slow.release();
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).not.toHaveProperty('customer_id');
+    expect(JSON.parse(disk.get(state)!)).not.toHaveProperty('customer_id');
+    expect(disk.has(marker)).toBe(false);
+  });
+
+  it('refuses a yes that cannot clear, even when the foreground read answered first', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    failing = false;
+    const write = h.native.writeState!;
+    const clearing = gate();
+    h.native.writeState = async (name, contents) => {
+      if (name !== queue) return write(name, contents);
+      await clearing.wait;
+      return false;
+    };
+    const slow = holdRead(state);
+    h.appStateChange('active');
+    await h.settle();
+    const yes = expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+    slow.release();
+    await h.settle();
+    clearing.release();
+    await yes;
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: false });
+    expect(disk.get(queue)).toBe(stored);
+  });
+
+  it('refuses a yes after the foreground read found a denial it could not clear', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    const write = h.native.writeState!;
+    h.native.writeState = async (name, contents) => (name === queue ? false : write(name, contents));
+    failing = false;
+    h.appStateChange('active');
+    await h.settle();
+    await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+    expect(await sdk.isEnabled()).toBe(false);
     h.native.writeState = write;
     await sdk.setEnabled(false);
-    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: false });
+    await sdk.setEnabled(true);
+    await h.settle();
+    expect(h.events()).toEqual([]);
   });
 
   it('lets a no that follows the yes in the same turn win', async () => {

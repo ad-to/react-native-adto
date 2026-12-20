@@ -14,6 +14,21 @@ export function validClickId(id: unknown): string | null {
 }
 
 const FILE = '.adto_sdk_state.json';
+/** There while a logout that came with the state unreadable is not applied. */
+const LOGOUT_FILE = '.adto_logout.json';
+/** The choice in a file that does not parse: a write cut short keeps a prefix
+ *  of the new contents, and `enabled` is written first. */
+const SAVED_CHOICE = /"enabled"\s*:\s*(true|false)/;
+
+function parseState(raw: string): Record<string, unknown> | null {
+  try {
+    const j = JSON.parse(raw) as Record<string, unknown>;
+    if (!j || typeof j !== 'object' || Array.isArray(j) || (j.enabled !== undefined && typeof j.enabled !== 'boolean')) return null;
+    return j;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Persisted SDK identity and preferences: the customer id set by
@@ -23,9 +38,10 @@ const FILE = '.adto_sdk_state.json';
  * JSON file in the backup-excluded directory, best effort, except the
  * opt-out ([deny]), which says when it could not be written.
  *
- * A file that is there and cannot be read or parsed may hold an opt-out, so
- * collection is off and the file is left as it is ([unreadable]) until the
- * app answers again.
+ * A file that is there and cannot be read may hold an opt-out, so collection
+ * is off and the file is left as it is ([unreadable]) until it can be read or
+ * the app answers again. So is a file that reads, does not parse and names no
+ * choice ([corrupt]); one that still names its choice gives that one.
  *
  * Once loaded, a setter changes memory before its first await, so a consent
  * choice and the calls around it take effect in the order they were made.
@@ -50,6 +66,11 @@ export class SdkStateStore {
   private leftover = false;
   /** The file could not be read: it is not to be written over. */
   private keepStored = false;
+  /** The file read, but names no choice and does not parse. */
+  corrupt = false;
+  /** A logout is recorded, or [LOGOUT_FILE] is there: the file goes once the
+   *  state is saved. */
+  private logoutMarked = false;
 
   constructor(private readonly files: StateFiles) {}
 
@@ -79,40 +100,111 @@ export class SdkStateStore {
     }));
   }
 
-  private async read(): Promise<void> {
+  /** Read an unreadable file again. True when it could be read this time and
+   *  the app had not answered meanwhile. */
+  async reread(): Promise<boolean> {
+    await this.load();
+    return this.unreadable && (await this.read());
+  }
+
+  /** Take what the file says; false when that is nothing: it cannot be read,
+   *  or the app answered while it was being read. */
+  private async read(): Promise<boolean> {
+    let raw: string | null = null;
+    let failed = false;
     try {
-      const raw = await this.files.read(FILE);
-      if (raw == null) return;
-      const j = JSON.parse(raw) as Record<string, unknown>;
-      if (!j || typeof j !== 'object' || Array.isArray(j) || (j.enabled !== undefined && typeof j.enabled !== 'boolean')) {
-        throw new Error('Not the saved state');
-      }
-      this.enabledChoice = typeof j.enabled === 'boolean' ? j.enabled : null;
-      this.installId = typeof j.install_id === 'string' ? j.install_id : null;
-      this.pingDay = typeof j.ping_day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(j.ping_day) ? j.ping_day : null;
-      // Under a saved opt-out, what a killed launch or an older SDK left is
-      // not read back; [clearLeftover] takes it off the disk.
-      if (this.denied) {
-        this.leftover = j.customer_id != null || j.last_identify != null || j.last_open != null;
-        return;
-      }
-      this.customerId = typeof j.customer_id === 'string' ? j.customer_id : null;
-      this.lastIdentify = typeof j.last_identify === 'string' ? j.last_identify : null;
-      const open = j.last_open as Record<string, unknown> | undefined;
-      const at = typeof open?.opened_at === 'string' ? Date.parse(open.opened_at) : NaN;
-      this.lastOpen =
-        open && typeof open.slug === 'string' && open.slug && Number.isFinite(at)
-          ? {
-              slug: open.slug,
-              clickId: validClickId(open.click_id),
-              openedAt: new Date(at),
-              ...(typeof open.clock_gap_ms === 'number' && Number.isFinite(open.clock_gap_ms) ? { clockGapMs: open.clock_gap_ms } : {}),
-            }
-          : null;
+      raw = await this.files.read(FILE);
     } catch {
-      // A read error or a corrupt file, unlike no file at all.
-      this.keepStored = true;
+      // A read error, unlike no file at all.
+      failed = true;
     }
+    const marked = !failed && (await this.hasLogoutMarker());
+    if (this.enabledChoice != null) return false;
+    // Nothing is awaited from here: what was read takes effect at once.
+    const j = raw == null ? null : parseState(raw);
+    const saved = raw != null && !j ? SAVED_CHOICE.exec(raw)?.[1] : undefined;
+    this.corrupt = raw != null && !j && !saved;
+    this.keepStored = failed || this.corrupt;
+    if (this.keepStored) return false;
+    if (j) this.take(j);
+    else if (saved) {
+      this.enabledChoice = saved === 'true';
+      // A denial is written again, whole, without what was beside it.
+      this.leftover = !this.enabledChoice;
+    }
+    if (marked) this.logoutMarked = true;
+    if (this.logoutMarked) this.applyLogout(raw != null);
+    return true;
+  }
+
+  private take(j: Record<string, unknown>): void {
+    this.enabledChoice = typeof j.enabled === 'boolean' ? j.enabled : null;
+    this.installId = typeof j.install_id === 'string' ? j.install_id : null;
+    this.pingDay = typeof j.ping_day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(j.ping_day) ? j.ping_day : null;
+    // Under a saved opt-out, what a killed launch or an older SDK left is
+    // not read back; [clearLeftover] takes it off the disk.
+    if (this.denied) {
+      this.leftover = j.customer_id != null || j.last_identify != null || j.last_open != null;
+      return;
+    }
+    this.customerId = typeof j.customer_id === 'string' ? j.customer_id : null;
+    this.lastIdentify = typeof j.last_identify === 'string' ? j.last_identify : null;
+    const open = j.last_open as Record<string, unknown> | undefined;
+    const at = typeof open?.opened_at === 'string' ? Date.parse(open.opened_at) : NaN;
+    this.lastOpen =
+      open && typeof open.slug === 'string' && open.slug && Number.isFinite(at)
+        ? {
+            slug: open.slug,
+            clickId: validClickId(open.click_id),
+            openedAt: new Date(at),
+            ...(typeof open.clock_gap_ms === 'number' && Number.isFinite(open.clock_gap_ms) ? { clockGapMs: open.clock_gap_ms } : {}),
+          }
+        : null;
+  }
+
+  private async hasLogoutMarker(): Promise<boolean> {
+    try {
+      return (await this.files.read(LOGOUT_FILE)) != null;
+    } catch {
+      // There, but not readable: it still says a logout came.
+      return true;
+    }
+  }
+
+  /** The logout that came while the state could not be read. */
+  private applyLogout(stored: boolean): void {
+    this.customerId = null;
+    this.lastIdentify = null;
+    // The record goes once a state without the customer is saved.
+    if (stored) void this.persist();
+    else this.writes = this.writes.then(() => this.removeLogoutMarker());
+  }
+
+  private async removeLogoutMarker(): Promise<void> {
+    try {
+      this.logoutMarked = !(await this.files.remove(LOGOUT_FILE));
+    } catch {
+      // Tried again after the next write.
+    }
+  }
+
+  /** Forget the customer. While the stored file is not to be written over,
+   *  the logout is recorded beside it, for the start that can read it. */
+  async logout(): Promise<void> {
+    if (!this.loaded) await this.load();
+    let marked: Promise<unknown> | null = null;
+    if (this.keepStored) {
+      // Before the await: a read under way takes this logout too.
+      this.logoutMarked = true;
+      marked = this.writes = this.writes.then(async () => {
+        try {
+          await this.files.write(LOGOUT_FILE, '{}');
+        } catch {
+          // Best effort, as every logout.
+        }
+      });
+    }
+    await Promise.all([marked, this.setCustomerId(null)]);
   }
 
   async setCustomerId(customerId: string | null, identifyKey: string | null = null): Promise<void> {
@@ -124,13 +216,14 @@ export class SdkStateStore {
   }
 
   /** The app's yes, best effort; [deny] is the opt-out, which says when it
-   *  could not be saved. After an unreadable read, [forgotten] tells whether
-   *  what was stored beside the old choice is gone: the file is written over
-   *  only then, so a later start never finds this yes beside old events. */
-  async setEnabled(enabled: boolean, forgotten?: Promise<boolean>): Promise<void> {
+   *  could not be saved. Over an unreadable choice the caller has already
+   *  cleared the stored events. The file then written has no `install_id` or
+   *  `ping_day`, which were never read: the install sentinel still has the
+   *  install id, and the cost is at most one extra device ping. */
+  async setEnabled(enabled: boolean): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = enabled;
-    if (forgotten) this.keepStoredUnless(forgotten);
+    this.keepStored = false;
     await this.persist();
   }
 
@@ -143,7 +236,7 @@ export class SdkStateStore {
   async deny(): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = false;
-    this.keepStoredUnless(Promise.resolve(true));
+    this.keepStored = false;
     if (!(await this.write()) && !(await this.write())) throw new Error('The consent choice could not be saved');
     this.forget();
   }
@@ -151,7 +244,8 @@ export class SdkStateStore {
   /** At start-up under a saved opt-out: rewrite a file that still names a
    *  customer or an open. Rejects when it cannot be written. */
   async clearLeftover(): Promise<void> {
-    if (this.leftover) await this.deny();
+    // Not over a yes given since the file was read.
+    if (this.leftover && this.enabledChoice === false) await this.deny();
   }
 
   async setInstallId(installId: string | null): Promise<void> {
@@ -192,14 +286,6 @@ export class SdkStateStore {
     this.leftover = false;
   }
 
-  /** In line with the writes: the ones after it replace the stored file only
-   *  if [replaceable]. */
-  private keepStoredUnless(replaceable: Promise<boolean>): void {
-    this.writes = this.writes.then(async () => {
-      this.keepStored = !(await replaceable);
-    });
-  }
-
   private async persist(): Promise<void> {
     await this.write();
   }
@@ -208,11 +294,15 @@ export class SdkStateStore {
   private write(): Promise<boolean> {
     const written = this.writes.then(async () => {
       if (this.keepStored) return false;
+      let saved = false;
       try {
-        return await this.files.write(FILE, this.serialize());
+        saved = await this.files.write(FILE, this.serialize());
       } catch {
         return false;
       }
+      // What is stored now names no customer from before the logout.
+      if (saved && this.logoutMarked) await this.removeLogoutMarker();
+      return saved;
     });
     this.writes = written;
     return written;

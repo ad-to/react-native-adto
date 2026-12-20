@@ -306,6 +306,8 @@ export class AdtoSdk {
   private optOut: Promise<void> | null = null;
   /** Links that arrived up to this one came before or during an opt-out. */
   private discardReportsThrough = 0;
+  /** A foreground's second read of the saved state is under way. */
+  private rereading = false;
   private lastScreen: string | null = null;
   private recovering = false;
 
@@ -372,7 +374,13 @@ export class AdtoSdk {
       // unread, before anything can load it to send. An unreadable choice
       // may be one, or not: what is stored stays.
       if (this.sdkState.unreadable) {
-        this.warn('The saved consent choice could not be read: nothing is sent until it can be, or until setEnabled is called again');
+        // Printed with debug logging off too: the app collects nothing.
+        // eslint-disable-next-line no-console
+        console.warn(
+          this.sdkState.corrupt
+            ? '[Adto] The saved consent choice is corrupt: nothing is sent until setEnabled is called again. Set the answer your consent manager holds with setEnabled at start-up.'
+            : '[Adto] The saved consent choice could not be read: nothing is sent until it can be, or until setEnabled is called again.',
+        );
       } else if (this.sdkState.denied) await this.discardSaved();
       // Set before the links are read: the cold-start link must not be
       // refused as "not initialized".
@@ -1407,11 +1415,42 @@ export class AdtoSdk {
     try {
       this.appStateSubscription =
         this.env?.appState?.addEventListener('change', (state) => {
-          if (state === 'active') void this.retryInstall(true);
+          if (state !== 'active') return;
+          if (this.sdkState.unreadable) void this.rereadState();
+          else void this.retryInstall(true);
         }) ?? null;
     } catch {
-      // No AppState to listen to: no retries when the app comes back.
+      // No AppState to listen to: no retries or second read when the app comes back.
       this.appStateSubscription = null;
+    }
+  }
+
+  /** The app came to the foreground with its saved choice still unread (an
+   *  iOS launch before the first unlock, an I/O error): read it again, and if
+   *  it can be now, do what a start-up that read it does. */
+  private async rereadState(): Promise<void> {
+    if (this.rereading) return;
+    this.rereading = true;
+    try {
+      await this.initPromise;
+      const disposals = this.disposals;
+      if (!(await this.sdkState.reread()) || disposals !== this.disposals) return;
+      if (this.sdkState.denied) {
+        // Held like an opt-out: a yes waits for the clearing, and is refused
+        // if it failed.
+        const discard = (this.optOut = this.discardSaved());
+        await discard;
+        if (this.optOut === discard) this.optOut = null;
+        return;
+      }
+      await this.loadSdkConfig();
+      await this.startTelemetry();
+      await this.trackAppInstallIfNeeded();
+      await this.maybeLateClaim();
+    } catch (e) {
+      this.log(`Reading the saved state again failed: ${String(e)}`);
+    } finally {
+      this.rereading = false;
     }
   }
 
@@ -2145,13 +2184,16 @@ export class AdtoSdk {
   }
 
   /** Flush (which can wait for an install try, as `flush` does), then
-   *  forget the customer id. */
+   *  forget the customer id. While the saved consent choice cannot be read,
+   *  the logout is recorded and applied once it can. */
   async logout(): Promise<void> {
     this.ensureInitialized();
+    // Recorded for the start that can read the state.
+    if (this.sdkState.unreadable) return this.sdkState.logout();
     if (this.sdkState.denied) return;
     const generation = this.consentGeneration;
     await this.eventQueue.flush();
-    if (generation === this.consentGeneration) await this.sdkState.setCustomerId(null);
+    if (generation === this.consentGeneration) await this.sdkState.logout();
   }
 
   /**
@@ -2173,19 +2215,28 @@ export class AdtoSdk {
    * finish. `true` after that sends nothing from before or during the
    * opt-out: call `identify` again to name the customer.
    *
-   * A saved choice that cannot be read (a read error, or a corrupt file) is
-   * not taken for no choice: the SDK sends nothing until a later start can
-   * read it, or until `setEnabled` is called again. Meanwhile it is off as
-   * after `false`, but what is stored is neither sent nor cleared. Either
-   * answer replaces the choice, and what was stored before is never sent
-   * after it.
+   * A saved choice that cannot be read (a read error) is not taken for no
+   * choice. The SDK is off as after `false`, but what is stored is neither
+   * sent nor cleared. It reads again when the app next comes to the foreground
+   * and on the next launch. A file that reads but does not parse gives the
+   * choice it still names; one that names none (an empty file) is corrupt and
+   * stays off on every launch until `setEnabled` is called, so call it at
+   * start-up with the answer your consent manager holds. Meanwhile `logout`
+   * is recorded and applied once the state can be read.
+   *
+   * Either answer replaces an unreadable choice, and what was stored before is
+   * never sent after it. `true` first clears the stored events: collection
+   * stays off until that is done, and calls made before it resolves are
+   * ignored, so await it.
    *
    * @throws AdtoError of type `configuration` when the opt-out could not be
    * saved, or was saved but the queued events could not be cleared.
    * Collection stays off in this process, and `true` rejects too until a
    * `false` succeeds. An opt-out that was never saved is lost on restart. A
    * saved one is finished by the next `initialize`, which rejects if the
-   * clearing fails again.
+   * clearing fails again. Also thrown by `true` over an unreadable choice when
+   * the stored events could not be cleared: collection stays off, and `true`
+   * can be called again.
    */
   async setEnabled(enabled: boolean): Promise<void> {
     this.ensureInitialized();
@@ -2206,10 +2257,20 @@ export class AdtoSdk {
     if (this.optOut) await this.optOut;
     // A newer opt-out wins.
     if (generation !== this.consentGeneration) return;
+    // A yes over an unreadable choice: the stored events are never sent. They
+    // go before the yes is saved, so no later start finds the two together,
+    // and until then the SDK stays off.
+    if (this.sdkState.unreadable) {
+      const cleared = await this.eventQueue.clear();
+      if (generation !== this.consentGeneration) return;
+      // Enabled already: another yes, or a saved one just read, stands.
+      if (!cleared && !this.sdkState.enabled) {
+        throw AdtoError.configuration('The stored events could not be cleared. Collection is off; call setEnabled(true) again.');
+      }
+    }
     const was = this.sdkState.enabled;
     if (this.sdkState.denied) this.discardReportsThrough = this.linkArrivals;
-    // A yes over an unreadable choice: the stored events are never sent.
-    await this.sdkState.setEnabled(true, this.sdkState.unreadable ? this.eventQueue.clear() : undefined);
+    await this.sdkState.setEnabled(true);
     if (was || generation !== this.consentGeneration) return;
     this.eventQueue.start((batch) => this.postEventsBatch(batch));
     void this.eventQueue.flush();
@@ -2240,9 +2301,14 @@ export class AdtoSdk {
    *  cleared, so nothing starts. */
   private async discardSaved(): Promise<void> {
     if (!(await this.eventQueue.clear())) throw AdtoError.configuration('The events an opt-out discards could not be cleared');
-    await this.sdkState.clearLeftover();
+    await this.sdkState.clearLeftover().catch(() => {
+      throw AdtoError.configuration('What an opt-out discards could not be cleared from the saved state');
+    });
   }
 
+  /** Whether collection is on: the app's last `setEnabled` choice, else
+   *  `AdtoConfig.enabled`. False while the saved choice cannot be read and the
+   *  app has not called `setEnabled`. */
   async isEnabled(): Promise<boolean> {
     this.ensureInitialized();
     return this.sdkState.enabled;

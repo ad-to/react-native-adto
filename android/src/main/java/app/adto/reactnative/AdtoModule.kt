@@ -118,12 +118,14 @@ class AdtoModule : Module() {
     }
   }
 
-  /** Write to a sibling and rename, so a crash never leaves half a file. */
+  /** Write to a sibling and rename, so a crash never leaves half a file. A
+   *  rename that fails fails the write: writing over the file in place could
+   *  cut it short, and lose the choice in it. */
   private fun writeState(name: String, contents: String): Boolean = try {
     val target = stateFile(name) ?: throw IllegalArgumentException(name)
     val tmp = File(target.parentFile, "$name.tmp")
     tmp.writeText(contents)
-    tmp.renameTo(target) || run { target.writeText(contents); tmp.delete(); true }
+    tmp.renameTo(target) || run { tmp.delete(); false }
   } catch (_: Throwable) {
     false
   }

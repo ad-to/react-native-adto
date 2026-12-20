@@ -2,9 +2,9 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 
 /**
- * What the iOS module (ios/AdtoModule.swift) must keep, which `npm test`
- * cannot run: it fakes the native module, and only the example app's build
- * compiles the Swift.
+ * What the native modules (ios/AdtoModule.swift, AdtoModule.kt) must keep,
+ * which `npm test` cannot run: it fakes the native module, and only the
+ * example app's builds compile the Swift and Kotlin.
  */
 const swift = readFileSync(join(__dirname, '..', 'ios', 'AdtoModule.swift'), 'utf8');
 const definition = (name: string) => {
@@ -13,6 +13,20 @@ const definition = (name: string) => {
   const next = swift.indexOf('AsyncFunction(', start + 1);
   return swift.slice(start, next < 0 ? undefined : next);
 };
+
+const kotlin = readFileSync(join(__dirname, '..', 'android/src/main/java/app/adto/reactnative/AdtoModule.kt'), 'utf8');
+
+describe('the Android module', () => {
+  // A write over the file itself can be cut short, and a cut or empty state
+  // file loses the consent choice in it. A rename that fails fails the write.
+  it('replaces a state file by renaming only', () => {
+    const start = kotlin.indexOf('private fun writeState(');
+    expect(start).toBeGreaterThan(0);
+    const write = kotlin.slice(start, kotlin.indexOf('// ----', start));
+    expect(write).toContain('tmp.renameTo(target)');
+    expect(write).not.toContain('target.writeText');
+  });
+});
 
 describe('the iOS module', () => {
   // On iOS 16+ reading another app's pasteboard waits for the user to answer
