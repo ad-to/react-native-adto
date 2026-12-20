@@ -1978,7 +1978,14 @@ export class AdtoSdk {
     this.ensureInitialized();
     // Without TypeScript a caller may pass anything else: it is not sent.
     const gender = input.gender === 'female' || input.gender === 'male' ? input.gender : null;
-    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null, gender]);
+    // Gender joins the key only when given, so a key stored before gender existed still matches.
+    const key = JSON.stringify([
+      input.customerId,
+      input.name ?? null,
+      input.email ?? null,
+      input.phone ?? null,
+      ...(gender == null ? [] : [gender]),
+    ]);
     if (key === this.sdkState.lastIdentify) return;
     await this.sdkState.setCustomerId(input.customerId, this.sdkState.enabled ? key : null);
     await this.enqueueEvent({

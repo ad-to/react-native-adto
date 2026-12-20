@@ -338,10 +338,28 @@ describe('events', () => {
     await sdk.identify({ customerId: 'u-1', gender: 'female' }); // the same as the last one: skipped
     await sdk.identify({ customerId: 'u-1', gender: 'male' });
     await sdk.logout();
-    await sdk.identify({ customerId: 'u-1', gender: 'female' });
+    await sdk.identify({ customerId: 'u-1', gender: 'male' }); // the same as before logout: sent, since logout forgot it
     await sdk.flush();
     await h.settle();
-    expect(h.events().map((e) => e.gender)).toEqual(['f', 'm', 'f']);
+    expect(h.events().map((e) => e.gender)).toEqual(['f', 'm', 'm']);
+  });
+
+  it('an identify stored before gender existed still matches the same call without one', async () => {
+    // How 1.1.0 stored the last identify: four fields, no gender.
+    h.files.files.set(
+      '.adto_sdk_state.json',
+      JSON.stringify({ customer_id: 'u-1', last_identify: JSON.stringify(['u-1', 'Ana', 'ana@example.com', null]) }),
+    );
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', email: 'ana@example.com' }); // unchanged after the upgrade: skipped
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', email: 'ana@example.com', gender: 'female' });
+    await sdk.flush();
+    await h.settle();
+    const identifies = h.events().filter((e) => e.type === 'identify');
+    expect(identifies).toHaveLength(1);
+    expect(identifies[0]).toMatchObject({ name: 'Ana', gender: 'f' });
   });
 
   it('screen views carry the previous screen and only primitive params', async () => {
@@ -881,6 +899,19 @@ describe('a link nobody was listening for yet', () => {
 
 describe('consent mode', () => {
   const waiting = { ...config, enabled: false };
+
+  it('an identify with a gender made while collection is off goes with the held events once it is on', async () => {
+    await sdk.initialize(waiting);
+    await sdk.identify({ customerId: 'u-1', gender: 'male' });
+    await h.settle();
+    expect(h.paths).toEqual([]);
+    await sdk.setEnabled(true);
+    await sdk.flush();
+    await h.settle(40);
+    const identifies = h.events().filter((e) => e.type === 'identify');
+    expect(identifies).toHaveLength(1);
+    expect(identifies[0]).toMatchObject({ customer_id: 'u-1', gender: 'm' });
+  });
 
   it('sends nothing until setEnabled(true), then the install, the held events and the link report', async () => {
     h.initialLink = 'https://demo.adto.app/spring';
