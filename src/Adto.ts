@@ -301,13 +301,17 @@ export class AdtoSdk {
   private launchedFromHistory = false;
   private parkedLinks: ParkedLink[] = [];
   private consentGeneration = 0;
-  /** The latest opt-out, until it has saved and cleared. It stays here
-   *  rejected when it failed, so `setEnabled(true)` cannot overtake it. */
+  /** The latest opt-out, until it has saved and cleared; it ends only after
+   *  every earlier one. It stays here rejected when it failed, so
+   *  `setEnabled(true)` cannot overtake it. */
   private optOut: Promise<void> | null = null;
   /** Links that arrived up to this one came before or during an opt-out. */
   private discardReportsThrough = 0;
   /** A foreground's second read of the saved state is under way. */
   private rereading = false;
+  /** The app came to the foreground again meanwhile: one more read follows,
+   *  in case this one still fails. */
+  private rereadAgain = false;
   private lastScreen: string | null = null;
   private recovering = false;
 
@@ -1429,7 +1433,10 @@ export class AdtoSdk {
    *  iOS launch before the first unlock, an I/O error): read it again, and if
    *  it can be now, do what a start-up that read it does. */
   private async rereadState(): Promise<void> {
-    if (this.rereading) return;
+    if (this.rereading) {
+      this.rereadAgain = true;
+      return;
+    }
     this.rereading = true;
     try {
       await this.initPromise;
@@ -1457,12 +1464,17 @@ export class AdtoSdk {
       this.log(`Reading the saved state again failed: ${String(e)}`);
     } finally {
       this.rereading = false;
+      const again = this.rereadAgain;
+      this.rereadAgain = false;
+      // Nothing is read once the choice is known, or answered.
+      if (again && this.sdkState.unreadable) void this.rereadState();
     }
   }
 
   private stopWatchingForeground(): void {
     this.appStateSubscription?.remove();
     this.appStateSubscription = null;
+    this.rereadAgain = false;
   }
 
   /** One install registration try: how it ended, and why it failed. */
@@ -2259,7 +2271,11 @@ export class AdtoSdk {
       this.discardReportsThrough = this.linkArrivals;
       this.eventQueue.stop();
       this.stopInstallRetries();
-      const optOut = (this.optOut = this.saveAndDiscard());
+      this.sdkState.refuse();
+      // One opt-out at a time, its write, retry and clearing together: none is
+      // left to clear what a later yes lets in.
+      const earlier = this.optOut ?? Promise.resolve();
+      const optOut = (this.optOut = earlier.catch(() => {}).then(() => this.saveAndDiscard()));
       await optOut;
       if (this.optOut === optOut) this.optOut = null;
       return;

@@ -16,9 +16,31 @@ export function validClickId(id: unknown): string | null {
 const FILE = '.adto_sdk_state.json';
 /** There while a logout that came with the state unreadable is not applied. */
 const LOGOUT_FILE = '.adto_logout.json';
-/** The choice in a file that does not parse: a write cut short keeps a prefix
- *  of the new contents, and `enabled` is written first. */
-const SAVED_CHOICE = /"enabled"\s*:\s*(true|false)/;
+
+/** The top-level `enabled` of a file that does not parse, or undefined: a
+ *  write cut short keeps a prefix of the new contents. The text is walked, so
+ *  that a key in a nested value or inside a string is never taken, and only an
+ *  object is looked into. */
+function savedChoice(text: string): boolean | undefined {
+  if (!/^\s*\{/.test(text)) return undefined;
+  // Each string (one cut short runs to the end) and bracket, in order.
+  const token = /"[^"\\]*(?:\\[^][^"\\]*)*"?|[{}[\]]/g;
+  const value = /\s*:\s*(true|false)/y;
+  let depth = 0;
+  for (let found = token.exec(text); found; found = token.exec(text)) {
+    const t = found[0];
+    if (t === '{' || t === '[') depth++;
+    else if (t === '}' || t === ']') {
+      // The object is over: what trails it is not part of it.
+      if (--depth === 0) break;
+    } else if (depth === 1 && t === '"enabled"') {
+      value.lastIndex = token.lastIndex;
+      const choice = value.exec(text)?.[1];
+      if (choice) return choice === 'true';
+    }
+  }
+  return undefined;
+}
 
 /** The state in [raw]; null for JSON that is not one, undefined for text that
  *  is not JSON, the only kind a choice is looked for in. */
@@ -135,14 +157,16 @@ export class SdkStateStore {
     const marked = !failed && (await this.hasLogoutMarker());
     if (this.enabledChoice != null || this.answered) return false;
     // Nothing is awaited from here: what was read takes effect at once.
-    const j = raw == null ? null : parseState(raw);
-    const saved = raw != null && j === undefined ? SAVED_CHOICE.exec(raw)?.[1] : undefined;
-    this.corrupt = raw != null && !j && !saved;
+    // A byte-order mark, which the native readers keep, is not part of it.
+    const text = raw?.replace(/^\uFEFF+/, '');
+    const j = text == null ? null : parseState(text);
+    const saved = text != null && j === undefined ? savedChoice(text) : undefined;
+    this.corrupt = raw != null && !j && saved === undefined;
     this.keepStored = failed || this.corrupt;
     if (this.keepStored) return false;
     if (j) this.take(j);
-    else if (saved) {
-      this.enabledChoice = saved === 'true';
+    else if (saved !== undefined) {
+      this.enabledChoice = saved;
       // A denial is written again, whole, without what was beside it.
       this.leftover = !this.enabledChoice;
     }
@@ -250,6 +274,13 @@ export class SdkStateStore {
     this.keepStored = false;
   }
 
+  /** The app's no, in memory at once: nothing is taken in from here, however
+   *  long [deny] is in getting to save it. */
+  refuse(): void {
+    this.enabledChoice = false;
+    this.replaceUnread();
+  }
+
   /**
    * Save an opt-out. The choice holds in memory at once; the file is written
    * without the customer, the last identify and the last open, once more if
@@ -258,8 +289,7 @@ export class SdkStateStore {
    */
   async deny(): Promise<void> {
     if (!this.loaded) await this.load();
-    this.enabledChoice = false;
-    this.replaceUnread();
+    this.refuse();
     if (!(await this.write()) && !(await this.write())) throw new Error('The consent choice could not be saved');
     this.forget();
   }

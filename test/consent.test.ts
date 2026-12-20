@@ -935,6 +935,179 @@ describe('a saved choice that cannot be read', () => {
     expect(sentNames()).not.toContain('old');
   });
 
+  // A state file that is odd to JSON.parse or to look into. The native readers
+  // keep a byte-order mark.
+  it.each([
+    '\uFEFF{"nested":{"enabled":true},"enabled":false}',
+    '\uFEFF{"enabled":false}',
+    '\n\uFEFF{"nested":{"enabled":true},"enabled":false}',
+    ' \r\n\t{"enabled":false}',
+    '{"nested":{"enabled":true},"enabled":false}x',
+    '{"was":"a } \\" \\"enabled\\":true","enabled":false,"cus',
+    '{"customer_id":"old","enabled":false,"las',
+    '{"enabled":false}{"enabled":true}',
+    '{"enabled":false}\0\0',
+  ])('takes only the top-level denial from %j', async (saved) => {
+    launchOn('android', saved);
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(h.paths).toEqual([]);
+    expect(disk.get(queue)).toBe('');
+  });
+
+  it.each([
+    '\uFEFF[{"enabled":true}]',
+    '\uFEFF"enabled":true',
+    '[{"enabled":true}]x',
+    '{"nested":{"enabled":true},"cus',
+    '{"nested":[{"enabled":true',
+    '{"was":"a } b","of":{"enabled":true}',
+    '{"enabled":1,"was":{"enabled":true}}x',
+    '{"was":"\\"enabled\\":true',
+    '{"x":1}{"enabled":true}',
+    '"{\\"enabled\\":true',
+    // UTF-16 with its mark, decoded as the native readers do.
+    new TextDecoder().decode(new Uint8Array([0xff, 0xfe, ...[...'{"enabled":true}'].flatMap((c) => [c.charCodeAt(0), 0])])),
+  ])('takes no choice from %j', async (saved) => {
+    launchOn('android', saved);
+    await expectUntouched(saved);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('corrupt'));
+  });
+
+  it('applies a yes behind a byte-order mark', async () => {
+    launchOn('android', '\uFEFF{"enabled":true,"customer_id":"old"}');
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    expect(h.events().find((e) => e.event_name === 'new')).toMatchObject({ customer_id: 'old' });
+  });
+
+  /** A start under a saved yes with one event queued and not sent. */
+  async function collecting(): Promise<void> {
+    launchOn('ios', named);
+    disk.delete(queue);
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.trackEvent('old');
+  }
+
+  /** Fails the next state write, and holds the [held]th until released. */
+  function holdStateWrite(held: number) {
+    const write = h.native.writeState!;
+    const slow = gate();
+    let writes = 0;
+    h.native.writeState = async (name, contents) => {
+      if (name !== state) return write(name, contents);
+      const n = ++writes;
+      if (n === 1) return false;
+      if (n === held) await slow.wait;
+      return write(name, contents);
+    };
+    return slow;
+  }
+
+  /** Queues events, noting those the SDK was on to take. */
+  function tracker() {
+    const taken: string[] = [];
+    const queued: Promise<void>[] = [];
+    return {
+      taken,
+      queued,
+      track(name: string): boolean {
+        const on = sdk['sdkState'].enabled;
+        if (on) taken.push(name);
+        queued.push(sdk.trackEvent(name));
+        return on;
+      },
+    };
+  }
+
+  it('lets no older opt-out clear what a later yes let in', async () => {
+    await collecting();
+    const slow = holdStateWrite(3);
+    const noes = [sdk.setEnabled(false), sdk.setEnabled(false)];
+    await h.settle();
+    const yes = sdk.setEnabled(true);
+    await h.settle();
+    const events = tracker();
+    const early = events.track('while-held');
+    slow.release();
+    await Promise.all([...noes, yes, ...events.queued]);
+    events.track('fresh');
+    await Promise.all(events.queued);
+    await sdk.flush();
+    expect(sentNames()).toEqual(events.taken);
+    // The yes waited for both.
+    expect(early).toBe(false);
+    expect(await sdk.isEnabled()).toBe(true);
+  });
+
+  /** The first read of the state from here waits to be released, then answers
+   *  as it would have when asked: one that was to fail still fails. */
+  function holdStateRead() {
+    const read = h.native.readState!;
+    const slow = gate();
+    let reads = 0;
+    h.native.readState = async (name) => {
+      if (name !== state) return read(name);
+      const first = ++reads === 1;
+      const answer = failing ? null : read(name);
+      if (first) await slow.wait;
+      if (!answer) throw new Error('protected data is not available');
+      return answer;
+    };
+    return { release: slow.release, reads: () => reads };
+  }
+
+  /** A start that cannot read [saved], then a foreground whose read fails
+   *  once released, with storage readable from here on. */
+  async function failingForeground(saved: string) {
+    launchOn('ios', saved);
+    failing = true;
+    await sdk.initialize(config);
+    const slow = holdStateRead();
+    h.appStateChange('active');
+    await h.settle();
+    failing = false;
+    return slow;
+  }
+
+  function resume(): void {
+    h.appStateChange('background');
+    h.appStateChange('active');
+  }
+
+  it('reads once more for the foregrounds that came during a read that failed', async () => {
+    const slow = await failingForeground(named);
+    resume();
+    resume();
+    slow.release();
+    await h.settle();
+    expect(slow.reads()).toBe(2);
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(sentNames()).toEqual(['old']);
+  });
+
+  it('reads no further than that while the state still cannot be read', async () => {
+    const slow = await failingForeground(named);
+    failing = true;
+    resume();
+    resume();
+    slow.release();
+    await h.settle();
+    expect(slow.reads()).toBe(2);
+    expect(await sdk.isEnabled()).toBe(false);
+    failing = false;
+    resume();
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(true);
+  });
+
   /** Each place a call can land between the release of a foreground read and
    *  well past the end of what follows it, one microtask apart. */
   describe('an answer at every point of a foreground read', () => {
@@ -1019,6 +1192,102 @@ describe('a saved choice that cannot be read', () => {
         await sdk.flush();
         await h.settle();
         expect(sentNames(h.requests.slice(before))).not.toContain('old');
+      });
+    });
+
+    // The first state write fails, so the first no has a retry, and one of the
+    // writes after it is held: the retry, a later no's or the yes's own.
+    it.each([2, 3, 4])('no, no, yes, state write %i held, the yes given while it is', async (held) => {
+      await sweep(async (position) => {
+        await collecting();
+        const slow = holdStateWrite(held);
+        const answers = [sdk.setEnabled(false), sdk.setEnabled(false)];
+        await h.settle();
+        answers.push(sdk.setEnabled(true));
+        await h.settle();
+        const events = tracker();
+        events.track('while-held');
+        slow.release();
+        await turns(position);
+        events.track('released');
+        if (position === positions - 1) expect(events.taken).toContain('released');
+        await Promise.all(answers);
+        await h.settle();
+        events.track('after');
+        await Promise.all(events.queued);
+        await sdk.flush();
+        await h.settle();
+        expect(await sdk.isEnabled()).toBe(true);
+        expect(sentNames()).toEqual(events.taken);
+      });
+    });
+
+    it.each([2, 3, 4])('no, no, yes, state write %i held, the yes given after it', async (held) => {
+      await sweep(async (position) => {
+        await collecting();
+        const slow = holdStateWrite(held);
+        const answers = [sdk.setEnabled(false), sdk.setEnabled(false)];
+        await h.settle();
+        slow.release();
+        await turns(position);
+        answers.push(sdk.setEnabled(true));
+        const events = tracker();
+        events.track('at-once');
+        await h.settle();
+        events.track('after');
+        await Promise.all([...answers, ...events.queued]);
+        await sdk.flush();
+        await h.settle();
+        expect(await sdk.isEnabled()).toBe(true);
+        expect(events.taken).toContain('after');
+        expect(sentNames()).toEqual(events.taken);
+      });
+    });
+
+    it.each([2, 3, 4])('no, yes, no, state write %i held', async (held) => {
+      await sweep(async (position) => {
+        await collecting();
+        const slow = holdStateWrite(held);
+        const answers = [sdk.setEnabled(false), sdk.setEnabled(true)];
+        await h.settle();
+        slow.release();
+        await turns(position);
+        const events = tracker();
+        events.track('between');
+        const before = h.requests.length;
+        answers.push(sdk.setEnabled(false));
+        await Promise.all([...answers, ...events.queued]);
+        await h.settle();
+        await sdk.flush();
+        expect(await sdk.isEnabled()).toBe(false);
+        expect(sentNames()).toEqual([]);
+        await sdk.setEnabled(true);
+        await h.settle();
+        await sdk.trackEvent('after');
+        await sdk.flush();
+        expect(sentNames(h.requests.slice(before))).toEqual(['after']);
+      });
+    });
+
+    // Position 0 is before the failing read is released.
+    it.each([
+      ['yes', named],
+      ['no', denial],
+    ])('a second pause and resume around a held read that fails, over a saved %s', async (answer, saved) => {
+      await sweep(async (position) => {
+        const slow = await failingForeground(saved);
+        if (position === 0) resume();
+        slow.release();
+        if (position > 0) {
+          await turns(position - 1);
+          resume();
+        }
+        await h.settle();
+        await sdk.flush();
+        await h.settle();
+        expect(await sdk.isEnabled()).toBe(answer === 'yes');
+        expect(sentNames()).toEqual(answer === 'yes' ? ['old'] : []);
+        expect(disk.get(queue)).toBe('');
       });
     });
   });
