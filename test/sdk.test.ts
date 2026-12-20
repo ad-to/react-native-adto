@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'crypto';
 import type { AdtoSdk } from '../src/Adto';
 import { AdtoError } from '../src/errors';
+import type { AdtoGender } from '../src/index';
 import type { AdtoLinkClick } from '../src/models/click';
 import type { AdtoAppInstallResponse } from '../src/models/install';
 import { INSTALL_FILE } from '../src/internal/installState';
@@ -304,6 +305,43 @@ describe('events', () => {
     const batch = h.bodies('/api/v1/events')[0];
     expect(batch).toMatchObject({ device_id: 'android-id-1' });
     expect(batch.install_id).toBeTruthy();
+  });
+
+  it('an identify carries the gender as "f" or "m", and none without a valid one', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    const gender: AdtoGender = 'female';
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', gender });
+    await sdk.identify({ customerId: 'u-1', name: 'Bob', gender: 'male' });
+    await sdk.identify({ customerId: 'u-1', name: 'Cleo' });
+    // What a caller without TypeScript may pass: left out, like an absent one.
+    await sdk.identify({ customerId: 'u-1', name: 'Dee', gender: 'other' as unknown as AdtoGender });
+    await sdk.identify({ customerId: 'u-1', name: 'Eli', gender: 'F' as unknown as AdtoGender });
+    await sdk.identify({ customerId: 'u-1', name: 'Fay', gender: null as unknown as AdtoGender });
+    await sdk.flush();
+    await h.settle();
+    const events = h.events();
+    expect(events.map((e) => e.name)).toEqual(['Ana', 'Bob', 'Cleo', 'Dee', 'Eli', 'Fay']);
+    expect(events[0]).toMatchObject({ type: 'identify', customer_id: 'u-1', name: 'Ana', gender: 'f' });
+    expect(events[1]).toMatchObject({ name: 'Bob', gender: 'm' });
+    for (const e of events.slice(2)) expect(e).not.toHaveProperty('gender');
+  });
+
+  it('the gender is kept with the last identify: a relaunch skips the same one, sends another gender, and logout forgets it', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', gender: 'female' });
+    await sdk.dispose(); // flushes
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', gender: 'female' }); // the same as the last one: skipped
+    await sdk.identify({ customerId: 'u-1', gender: 'male' });
+    await sdk.logout();
+    await sdk.identify({ customerId: 'u-1', gender: 'female' });
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().map((e) => e.gender)).toEqual(['f', 'm', 'f']);
   });
 
   it('screen views carry the previous screen and only primitive params', async () => {

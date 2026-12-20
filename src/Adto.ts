@@ -58,6 +58,8 @@ export type AdtoStore = 'app_store' | 'play';
 export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
+/** A customer's gender. */
+export type AdtoGender = 'female' | 'male';
 
 /** Link fields for create and update. On update, '' clears a field and an
  *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
@@ -1965,9 +1967,18 @@ export class AdtoSdk {
   /** Name the user; later events carry the id until `logout()`. The first
    *  identify of a new user on a fresh install is their signup lead. An
    *  identify with the same fields as the last one is skipped. */
-  async identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void> {
+  async identify(input: {
+    customerId: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    /** The customer's gender, sent to Meta with the customer's other details. */
+    gender?: AdtoGender;
+  }): Promise<void> {
     this.ensureInitialized();
-    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null]);
+    // Without TypeScript a caller may pass anything else: it is not sent.
+    const gender = input.gender === 'female' || input.gender === 'male' ? input.gender : null;
+    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null, gender]);
     if (key === this.sdkState.lastIdentify) return;
     await this.sdkState.setCustomerId(input.customerId, this.sdkState.enabled ? key : null);
     await this.enqueueEvent({
@@ -1976,6 +1987,7 @@ export class AdtoSdk {
       ...(input.name != null ? { name: input.name } : {}),
       ...(input.email != null ? { email: input.email } : {}),
       ...(input.phone != null ? { phone: input.phone } : {}),
+      ...(gender != null ? { gender: gender === 'female' ? 'f' : 'm' } : {}),
     });
   }
 

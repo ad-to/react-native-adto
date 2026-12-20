@@ -6,6 +6,10 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `identify()` takes an optional `gender` (`'female'` or `'male'`).
+
 ### Fixed
 
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
