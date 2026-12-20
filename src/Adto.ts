@@ -2217,17 +2217,18 @@ export class AdtoSdk {
    *
    * A saved choice that cannot be read (a read error) is not taken for no
    * choice. The SDK is off as after `false`, but what is stored is neither
-   * sent nor cleared. It reads again when the app next comes to the foreground
-   * and on the next launch. A file that reads but does not parse gives the
-   * choice it still names; one that names none (an empty file) is corrupt and
-   * stays off on every launch until `setEnabled` is called, so call it at
-   * start-up with the answer your consent manager holds. Meanwhile `logout`
-   * is recorded and applied once the state can be read.
+   * sent nor cleared. It reads again when the app next comes to the foreground,
+   * unless `setEnabled` has been called, and on the next launch. A file that
+   * is not valid JSON (a write cut short) gives the choice it still names. One
+   * that names none (an empty file), or is valid JSON of the wrong shape, is
+   * corrupt and stays off on every launch until `setEnabled` is called, so
+   * call it at start-up with the answer your consent manager holds. Meanwhile
+   * `logout` is recorded and applied once the state can be read.
    *
    * Either answer replaces an unreadable choice, and what was stored before is
    * never sent after it. `true` first clears the stored events: collection
-   * stays off until that is done, and calls made before it resolves are
-   * ignored, so await it.
+   * stays off and calls are ignored until the queue cleanup succeeds, so await
+   * it.
    *
    * @throws AdtoError of type `configuration` when the opt-out could not be
    * saved, or was saved but the queued events could not be cleared.
@@ -2253,6 +2254,9 @@ export class AdtoSdk {
       return;
     }
     const generation = this.consentGeneration;
+    // Before any await: a foreground read under way may find a saved yes, and
+    // that must not stand in for the clearing this answer owes.
+    if (this.sdkState.unreadable) this.sdkState.answerUnread();
     // Never ahead of an opt-out: it has to finish, and to succeed.
     if (this.optOut) await this.optOut;
     // A newer opt-out wins.
@@ -2263,8 +2267,8 @@ export class AdtoSdk {
     if (this.sdkState.unreadable) {
       const cleared = await this.eventQueue.clear();
       if (generation !== this.consentGeneration) return;
-      // Enabled already: another yes, or a saved one just read, stands.
-      if (!cleared && !this.sdkState.enabled) {
+      // Readable already: another yes cleared and answered meanwhile.
+      if (!cleared && this.sdkState.unreadable) {
         throw AdtoError.configuration('The stored events could not be cleared. Collection is off; call setEnabled(true) again.');
       }
     }

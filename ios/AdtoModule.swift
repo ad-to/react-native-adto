@@ -51,7 +51,9 @@ public class AdtoModule: Module {
     AsyncFunction("readState") { (name: String) throws -> String? in
       guard let url = Self.stateURL(name) else { throw CocoaError(.fileReadUnknown) }
       do {
-        return try String(contentsOf: url, encoding: .utf8)
+        // Decoded leniently: a write cut short inside a character still shows
+        // the choice it kept.
+        return String(decoding: try Data(contentsOf: url), as: UTF8.self)
       } catch CocoaError.fileReadNoSuchFile {
         return nil
       }

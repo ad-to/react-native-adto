@@ -20,14 +20,17 @@ const LOGOUT_FILE = '.adto_logout.json';
  *  of the new contents, and `enabled` is written first. */
 const SAVED_CHOICE = /"enabled"\s*:\s*(true|false)/;
 
-function parseState(raw: string): Record<string, unknown> | null {
+/** The state in [raw]; null for JSON that is not one, undefined for text that
+ *  is not JSON, the only kind a choice is looked for in. */
+function parseState(raw: string): Record<string, unknown> | null | undefined {
+  let j: Record<string, unknown>;
   try {
-    const j = JSON.parse(raw) as Record<string, unknown>;
-    if (!j || typeof j !== 'object' || Array.isArray(j) || (j.enabled !== undefined && typeof j.enabled !== 'boolean')) return null;
-    return j;
+    j = JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    return null;
+    return undefined;
   }
+  if (!j || typeof j !== 'object' || Array.isArray(j) || (j.enabled !== undefined && typeof j.enabled !== 'boolean')) return null;
+  return j;
 }
 
 /**
@@ -40,8 +43,9 @@ function parseState(raw: string): Record<string, unknown> | null {
  *
  * A file that is there and cannot be read may hold an opt-out, so collection
  * is off and the file is left as it is ([unreadable]) until it can be read or
- * the app answers again. So is a file that reads, does not parse and names no
- * choice ([corrupt]); one that still names its choice gives that one.
+ * the app answers again. So is a file that reads and is [corrupt]: JSON that
+ * is no state, or text that is not JSON and names no choice. Text that is not
+ * JSON and still names its choice gives that one.
  *
  * Once loaded, a setter changes memory before its first await, so a consent
  * choice and the calls around it take effect in the order they were made.
@@ -66,8 +70,10 @@ export class SdkStateStore {
   private leftover = false;
   /** The file could not be read: it is not to be written over. */
   private keepStored = false;
-  /** The file read, but names no choice and does not parse. */
+  /** The file read, but it is no state and no choice can be taken from it. */
   corrupt = false;
+  /** An answer came while the choice was unread: no read is applied after it. */
+  private answered = false;
   /** A logout is recorded, or [LOGOUT_FILE] is there: the file goes once the
    *  state is saved. */
   private logoutMarked = false;
@@ -104,11 +110,18 @@ export class SdkStateStore {
    *  the app had not answered meanwhile. */
   async reread(): Promise<boolean> {
     await this.load();
-    return this.unreadable && (await this.read());
+    return this.unreadable && !this.answered && (await this.read());
+  }
+
+  /** The app is answering over an unreadable choice, and owes the clearing of
+   *  what was stored before the answer is saved. A saved yes, read now or
+   *  later, must not turn collection on in its place. */
+  answerUnread(): void {
+    this.answered = true;
   }
 
   /** Take what the file says; false when that is nothing: it cannot be read,
-   *  or the app answered while it was being read. */
+   *  or the app answered first. */
   private async read(): Promise<boolean> {
     let raw: string | null = null;
     let failed = false;
@@ -119,10 +132,10 @@ export class SdkStateStore {
       failed = true;
     }
     const marked = !failed && (await this.hasLogoutMarker());
-    if (this.enabledChoice != null) return false;
+    if (this.enabledChoice != null || this.answered) return false;
     // Nothing is awaited from here: what was read takes effect at once.
     const j = raw == null ? null : parseState(raw);
-    const saved = raw != null && !j ? SAVED_CHOICE.exec(raw)?.[1] : undefined;
+    const saved = raw != null && j === undefined ? SAVED_CHOICE.exec(raw)?.[1] : undefined;
     this.corrupt = raw != null && !j && !saved;
     this.keepStored = failed || this.corrupt;
     if (this.keepStored) return false;
@@ -182,7 +195,8 @@ export class SdkStateStore {
 
   private async removeLogoutMarker(): Promise<void> {
     try {
-      this.logoutMarked = !(await this.files.remove(LOGOUT_FILE));
+      // Nothing to remove is as good as removed.
+      this.logoutMarked = !(await this.files.remove(LOGOUT_FILE)) && (await this.hasLogoutMarker());
     } catch {
       // Tried again after the next write.
     }
@@ -223,8 +237,15 @@ export class SdkStateStore {
   async setEnabled(enabled: boolean): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = enabled;
-    this.keepStored = false;
+    this.replaceUnread();
     await this.persist();
+  }
+
+  /** An answer replaces a file that could not be read, and with it a logout
+   *  record an earlier start left, which this one may never have seen. */
+  private replaceUnread(): void {
+    if (this.keepStored) this.logoutMarked = true;
+    this.keepStored = false;
   }
 
   /**
@@ -236,7 +257,7 @@ export class SdkStateStore {
   async deny(): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = false;
-    this.keepStored = false;
+    this.replaceUnread();
     if (!(await this.write()) && !(await this.write())) throw new Error('The consent choice could not be saved');
     this.forget();
   }

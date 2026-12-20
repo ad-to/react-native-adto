@@ -316,17 +316,18 @@ try {
 A saved choice that cannot be read is not taken for no choice:
 
 - After a read error (an iOS launch before the first unlock, for one), the SDK sends nothing and
-  leaves what is stored as it is. It reads again when the app next comes to the foreground, and on
-  the next launch.
-- A file that reads but does not parse gives the choice it still names. One that names none (an
-  empty file, the usual result of an interrupted write) is corrupt: the SDK stays off on every
-  launch until you call `setEnabled`.
+  leaves what is stored as it is. It reads again when the app next comes to the foreground (unless
+  you have called `setEnabled` by then), and on the next launch.
+- A file that is not valid JSON (a write cut short) gives the choice it still names. One that names
+  none (an empty file, the usual result of an interrupted write), or is valid JSON of the wrong
+  shape, is corrupt: the SDK stays off on every launch until you call `setEnabled`.
 
 So call `setEnabled` at start-up with the answer your consent manager holds, and await it. It
 replaces an unreadable choice, and after your answer, none of it is sent. `setEnabled(true)` first
-clears the stored events: calls made before it resolves are ignored, and if the clearing fails it
-rejects with an `AdtoError` of type `configuration` and collection stays off until a later call
-succeeds. A `logout` made while the choice cannot be read is recorded and applied once it can.
+clears the stored events: calls are ignored until the queue cleanup succeeds, and if it fails
+`setEnabled` rejects with an `AdtoError` of type `configuration` and collection stays off until a
+later call succeeds. A `logout` made while the choice cannot be read is recorded and applied once
+it can.
 The SDK prints a warning for this even with debug logging off.
 
 More: [Events](https://docs.adto.app/sdk/events/) and

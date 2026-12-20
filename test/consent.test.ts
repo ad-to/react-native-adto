@@ -809,6 +809,116 @@ describe('a saved choice that cannot be read', () => {
     expect(disk.get(queue)).toBe('');
   });
 
+  /** A foreground read and a yes whose clear fails, begun in either order,
+   *  over a saved yes. */
+  it.each(['the yes, then the read', 'the read, then the yes'])('keeps off after a failed clear over a saved yes: %s', async (order) => {
+    launchOn('android', named);
+    failing = true;
+    await sdk.initialize(config);
+    await h.settle();
+    failing = false;
+    const write = h.native.writeState!;
+    const clearing = gate();
+    h.native.writeState = async (name, contents) => {
+      if (name !== queue) return write(name, contents);
+      await clearing.wait;
+      return false;
+    };
+    const slow = holdRead(state);
+    const yes = () => expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+    let refused: Promise<void>;
+    if (order === 'the yes, then the read') {
+      refused = yes();
+      await h.settle();
+      h.appStateChange('active');
+      slow.release();
+    } else {
+      h.appStateChange('active');
+      await h.settle();
+      refused = yes();
+      await h.settle();
+      slow.release();
+    }
+    await h.settle();
+    clearing.release();
+    await refused;
+    // Nor does a later read bring the saved yes back past the clear it owes.
+    h.appStateChange('active');
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    await sdk.flush();
+    await h.settle();
+    expect(h.paths).toEqual([]);
+    expect(disk.get(state)).toBe(named);
+    expect(disk.get(queue)).toBe(stored);
+
+    h.native.writeState = write;
+    await sdk.setEnabled(true);
+    await h.settle();
+    await sdk.flush();
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(h.events()).toEqual([]);
+  });
+
+  it.each(['[{"enabled":true}]', '[{"enabled":false}]', '{"enabled":1,"was":{"enabled":true}}'])(
+    'takes no choice from JSON of the wrong shape: %j',
+    async (saved) => {
+      launchOn('android', saved);
+      await expectUntouched(saved);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('corrupt'));
+    },
+  );
+
+  it.each([true, false])('removes a logout record an earlier process left, once a fresh answer (%s) replaces the state', async (answer) => {
+    launchOn('ios', named);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    await sdk.dispose();
+    // A second start that cannot read either, and so never looks for it.
+    await restart().initialize(config);
+    await sdk.setEnabled(answer);
+    expect(disk.has(marker)).toBe(false);
+    await sdk.setEnabled(true);
+    await sdk.identify({ customerId: 'next' });
+    await sdk.dispose();
+    failing = false;
+    await restart().initialize(config);
+    await h.settle();
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ customer_id: 'next' });
+  });
+
+  // What the native modules hand over for a write that ended inside a
+  // multibyte character; test/nativeModule.test.ts holds them to it.
+  it.each([true, false])('keeps the choice (%s) of a file cut inside a multibyte character', async (choice) => {
+    const bytes = new TextEncoder().encode(`{"enabled":${choice},"customer_id":"é`);
+    launchOn('ios', new TextDecoder().decode(bytes.slice(0, -1)));
+    await sdk.initialize(config);
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(choice);
+  });
+
+  it('takes calls once the clear has succeeded, while the yes is still being saved', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    const write = h.native.writeState!;
+    const saving = gate();
+    h.native.writeState = async (name, contents) => {
+      if (name === state) await saving.wait;
+      return write(name, contents);
+    };
+    const yes = sdk.setEnabled(true);
+    await h.settle();
+    const tracked = sdk.trackEvent('after-clear');
+    saving.release();
+    await Promise.all([yes, tracked]);
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().map((e) => e.event_name)).toEqual(['after-clear']);
+  });
+
   it.each(['ios', 'android'])('on %s a first launch with nothing saved collects as before', async (os) => {
     launchOn(os, null);
     await sdk.initialize(config);

@@ -29,6 +29,14 @@ describe('the Android module', () => {
 });
 
 describe('the iOS module', () => {
+  // A strict decode throws for a write that ended inside a multibyte
+  // character, which hides the choice the file still shows.
+  it('decodes a state file leniently', () => {
+    const read = definition('readState');
+    expect(read).toContain('String(decoding: try Data(contentsOf: url), as: UTF8.self)');
+    expect(read).not.toContain('encoding: .utf8');
+  });
+
   // On iOS 16+ reading another app's pasteboard waits for the user to answer
   // the paste alert, and blocks the thread it runs on. On the main queue that
   // froze the app's UI until the alert was answered; the read runs on a
