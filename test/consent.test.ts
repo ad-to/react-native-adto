@@ -1,7 +1,7 @@
 import type { AdtoSdk } from '../src/Adto';
 import { AdtoError } from '../src/errors';
 import { setNativeModuleForTest } from '../src/internal/native';
-import { memoryFiles } from '../src/internal/storage';
+import { memoryFiles, nativeFiles } from '../src/internal/storage';
 import { config, Harness, wire } from './harness';
 
 const state = '.adto_sdk_state.json';
@@ -387,4 +387,146 @@ it('does not send a claim again after a clock refusal once opted out', async () 
   reply.release();
   await h.settle();
   expect(claims()).toBe(1);
+});
+
+describe('a saved choice that cannot be read', () => {
+  const denial = JSON.stringify({ enabled: false, customer_id: 'old', install_id: 'keep' });
+  const stored = '{"type":"custom","event_name":"old"}\n';
+  let disk: Map<string, string>;
+  let failing: boolean;
+
+  /** The SDK on the native module's state files, as on a phone. */
+  function launchOn(os: string, saved: string | null = denial): AdtoSdk {
+    h.os = os;
+    disk = new Map([[queue, stored], ...(saved == null ? [] : [[state, saved] as const])]);
+    failing = false;
+    h.native.readState = async (name) => {
+      if (failing && name === state) throw new Error('protected data is not available');
+      return disk.get(name) ?? null;
+    };
+    h.native.writeState = async (name, contents) => {
+      disk.set(name, contents);
+      return true;
+    };
+    return restart();
+  }
+
+  function restart(): AdtoSdk {
+    return (sdk = h.sdk({ files: nativeFiles }));
+  }
+
+  /** Everything an app does that could send or write. */
+  async function use(): Promise<void> {
+    await h.settle();
+    await sdk.identify({ customerId: 'A' });
+    await sdk.trackEvent('hidden');
+    await sdk.trackScreenView('hidden');
+    await sdk.logout();
+    h.open(launch);
+    await sdk.flush();
+    await h.settle();
+    await sdk.dispose();
+  }
+
+  async function expectUntouched(saved: string): Promise<void> {
+    const clicks: unknown[] = [];
+    sdk.onLinkClick((click) => clicks.push(click));
+    await sdk.initialize(config);
+    expect(await sdk.isEnabled()).toBe(false);
+    await use();
+    expect(clicks).toMatchObject([{ slug: 'spring', linkResolution: null }]);
+    expect(h.paths).toEqual([]);
+    expect(disk.get(state)).toBe(saved);
+    expect(disk.get(queue)).toBe(stored);
+  }
+
+  it.each(['ios', 'android'])('on %s a read error keeps the SDK off and the stored data as it was', async (os) => {
+    launchOn(os);
+    failing = true;
+    await expectUntouched(denial);
+  });
+
+  it.each(['', '{"enabled":fal', 'null', '[]', '{"enabled":"false"}'])('treats the malformed state %j the same way', async (saved) => {
+    launchOn('ios', saved);
+    await expectUntouched(saved);
+  });
+
+  it.each(['ios', 'android'])('on %s honours the denial at the next start that can read it', async (os) => {
+    launchOn(os);
+    failing = true;
+    await sdk.initialize(config);
+    await use();
+    failing = false;
+    await restart().initialize(config);
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(h.paths).toEqual([]);
+    expect(JSON.parse(disk.get(state)!)).toEqual({ enabled: false, install_id: 'keep' });
+    expect(disk.get(queue)).toBe('');
+  });
+
+  it.each(['ios', 'android'])('on %s takes a new yes, sends nothing stored before it and saves it', async (os) => {
+    launchOn(os);
+    failing = true;
+    await sdk.initialize(config);
+    await Promise.all([sdk.setEnabled(true), sdk.trackEvent('same-turn')]);
+    failing = false;
+    await h.settle();
+    await sdk.trackEvent('new');
+    await sdk.flush();
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(true);
+    expect(h.events().map((e) => e.event_name)).toEqual(['same-turn', 'new']);
+    for (const event of h.events()) expect(event).not.toHaveProperty('customer_id');
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: true });
+  });
+
+  it('takes a new no, saves it and clears the stored events', async () => {
+    launchOn('ios', 'corrupt');
+    await sdk.initialize(config);
+    await sdk.setEnabled(false);
+    expect(JSON.parse(disk.get(state)!)).toEqual({ enabled: false });
+    expect(disk.get(queue)).toBe('');
+    expect(h.paths).toEqual([]);
+  });
+
+  it('does not save a yes while the stored events cannot be cleared', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    const write = h.native.writeState!;
+    h.native.writeState = async (name, contents) => (name === queue ? false : write(name, contents));
+    await sdk.setEnabled(true);
+    await h.settle();
+    h.open(launch);
+    await sdk.setEnabled(true);
+    await h.settle();
+    expect(disk.get(state)).toBe(denial);
+    expect(disk.get(queue)).toBe(stored);
+    expect(h.events()).toEqual([]);
+    h.native.writeState = write;
+    await sdk.setEnabled(false);
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: false });
+  });
+
+  it('lets a no that follows the yes in the same turn win', async () => {
+    launchOn('ios');
+    failing = true;
+    await sdk.initialize(config);
+    await Promise.all([sdk.setEnabled(true), sdk.setEnabled(false)]);
+    await h.settle();
+    expect(await sdk.isEnabled()).toBe(false);
+    expect(JSON.parse(disk.get(state)!)).toMatchObject({ enabled: false });
+    expect(disk.get(queue)).toBe('');
+  });
+
+  it.each(['ios', 'android'])('on %s a first launch with nothing saved collects as before', async (os) => {
+    launchOn(os, null);
+    await sdk.initialize(config);
+    expect(await sdk.isEnabled()).toBe(true);
+    await h.settle();
+    await sdk.flush();
+    expect(h.events().map((e) => e.event_name)).toEqual(['old']);
+    expect(h.bodies(installs)).toHaveLength(1);
+  });
 });

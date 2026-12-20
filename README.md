@@ -313,6 +313,10 @@ try {
 }
 ```
 
+A saved choice that cannot be read (a read error, or a corrupt file) is not taken for no choice.
+The SDK sends nothing until a later start can read it, or until you call `setEnabled` again. What
+is stored is neither sent nor cleared meanwhile; after your answer, none of it is sent.
+
 More: [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
 

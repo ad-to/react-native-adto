@@ -369,8 +369,11 @@ export class AdtoSdk {
       // Until the app chooses with setEnabled, the config decides.
       this.sdkState.defaultEnabled = this.config.enabled;
       // A saved opt-out: what a killed launch or an older SDK left goes,
-      // unread, before anything can load it to send.
-      if (this.sdkState.denied) await this.discardSaved();
+      // unread, before anything can load it to send. An unreadable choice
+      // may be one, or not: what is stored stays.
+      if (this.sdkState.unreadable) {
+        this.warn('The saved consent choice could not be read: nothing is sent until it can be, or until setEnabled is called again');
+      } else if (this.sdkState.denied) await this.discardSaved();
       // Set before the links are read: the cold-start link must not be
       // refused as "not initialized".
       this.initialized = true;
@@ -2170,6 +2173,13 @@ export class AdtoSdk {
    * finish. `true` after that sends nothing from before or during the
    * opt-out: call `identify` again to name the customer.
    *
+   * A saved choice that cannot be read (a read error, or a corrupt file) is
+   * not taken for no choice: the SDK sends nothing until a later start can
+   * read it, or until `setEnabled` is called again. Meanwhile it is off as
+   * after `false`, but what is stored is neither sent nor cleared. Either
+   * answer replaces the choice, and what was stored before is never sent
+   * after it.
+   *
    * @throws AdtoError of type `configuration` when the opt-out could not be
    * saved, or was saved but the queued events could not be cleared.
    * Collection stays off in this process, and `true` rejects too until a
@@ -2198,7 +2208,8 @@ export class AdtoSdk {
     if (generation !== this.consentGeneration) return;
     const was = this.sdkState.enabled;
     if (this.sdkState.denied) this.discardReportsThrough = this.linkArrivals;
-    await this.sdkState.setEnabled(true);
+    // A yes over an unreadable choice: the stored events are never sent.
+    await this.sdkState.setEnabled(true, this.sdkState.unreadable ? this.eventQueue.clear() : undefined);
     if (was || generation !== this.consentGeneration) return;
     this.eventQueue.start((batch) => this.postEventsBatch(batch));
     void this.eventQueue.flush();

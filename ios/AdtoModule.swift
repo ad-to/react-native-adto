@@ -46,9 +46,15 @@ public class AdtoModule: Module {
     AsyncFunction("getDeviceInfo") { () -> [String: Any] in Self.deviceInfo() }.runOnQueue(.main)
     AsyncFunction("getConnectivityType") { (promise: Promise) in Self.connectivityType { promise.resolve($0) } }
 
-    AsyncFunction("readState") { (name: String) -> String? in
-      guard let url = Self.stateURL(name) else { return nil }
-      return try? String(contentsOf: url, encoding: .utf8)
+    // nil only when there is no such file. One that cannot be read (before the
+    // first unlock, an I/O error) rejects: it may hold an opt-out.
+    AsyncFunction("readState") { (name: String) throws -> String? in
+      guard let url = Self.stateURL(name) else { throw CocoaError(.fileReadUnknown) }
+      do {
+        return try String(contentsOf: url, encoding: .utf8)
+      } catch CocoaError.fileReadNoSuchFile {
+        return nil
+      }
     }
     AsyncFunction("writeState") { (name: String, contents: String) -> Bool in
       guard let url = Self.stateURL(name) else { return false }

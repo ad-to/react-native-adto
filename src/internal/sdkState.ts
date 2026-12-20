@@ -23,6 +23,10 @@ const FILE = '.adto_sdk_state.json';
  * JSON file in the backup-excluded directory, best effort, except the
  * opt-out ([deny]), which says when it could not be written.
  *
+ * A file that is there and cannot be read or parsed may hold an opt-out, so
+ * collection is off and the file is left as it is ([unreadable]) until the
+ * app answers again.
+ *
  * Once loaded, a setter changes memory before its first await, so a consent
  * choice and the calls around it take effect in the order they were made.
  * Writes run one at a time, each with the state as it is then.
@@ -44,19 +48,28 @@ export class SdkStateStore {
   private writes: Promise<unknown> = Promise.resolve();
   /** The file read under a saved opt-out still names a customer or an open. */
   private leftover = false;
+  /** The file could not be read: it is not to be written over. */
+  private keepStored = false;
 
   constructor(private readonly files: StateFiles) {}
 
   /** The app's last `setEnabled` choice, else `AdtoConfig.enabled`. */
   get enabled(): boolean {
-    return this.enabledChoice ?? this.defaultEnabled;
+    return !this.unreadable && (this.enabledChoice ?? this.defaultEnabled);
   }
 
-  /** The app said no (`setEnabled(false)`, now or in an earlier launch) and
-   *  has not said yes since. A false `AdtoConfig.enabled` is not that: it
-   *  waits for the first answer. */
+  /** The saved choice could not be read, and the app has not answered in
+   *  this process. */
+  get unreadable(): boolean {
+    return this.keepStored && this.enabledChoice == null;
+  }
+
+  /** Nothing is to be taken in: the app said no (`setEnabled(false)`, now or
+   *  in an earlier launch) and has not said yes since, or its answer cannot
+   *  be read. A false `AdtoConfig.enabled` is not that: it waits for the
+   *  first answer. */
   get denied(): boolean {
-    return this.enabledChoice === false;
+    return this.unreadable || this.enabledChoice === false;
   }
 
   /** Read the file once per process; concurrent callers share the read. */
@@ -71,6 +84,9 @@ export class SdkStateStore {
       const raw = await this.files.read(FILE);
       if (raw == null) return;
       const j = JSON.parse(raw) as Record<string, unknown>;
+      if (!j || typeof j !== 'object' || Array.isArray(j) || (j.enabled !== undefined && typeof j.enabled !== 'boolean')) {
+        throw new Error('Not the saved state');
+      }
       this.enabledChoice = typeof j.enabled === 'boolean' ? j.enabled : null;
       this.installId = typeof j.install_id === 'string' ? j.install_id : null;
       this.pingDay = typeof j.ping_day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(j.ping_day) ? j.ping_day : null;
@@ -94,7 +110,8 @@ export class SdkStateStore {
             }
           : null;
     } catch {
-      // A corrupt file reads as no state.
+      // A read error or a corrupt file, unlike no file at all.
+      this.keepStored = true;
     }
   }
 
@@ -106,11 +123,14 @@ export class SdkStateStore {
     await this.persist();
   }
 
-  /** The app's choice, best effort; [deny] is the opt-out that says when it
-   *  could not be saved. */
-  async setEnabled(enabled: boolean): Promise<void> {
+  /** The app's yes, best effort; [deny] is the opt-out, which says when it
+   *  could not be saved. After an unreadable read, [forgotten] tells whether
+   *  what was stored beside the old choice is gone: the file is written over
+   *  only then, so a later start never finds this yes beside old events. */
+  async setEnabled(enabled: boolean, forgotten?: Promise<boolean>): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = enabled;
+    if (forgotten) this.keepStoredUnless(forgotten);
     await this.persist();
   }
 
@@ -123,6 +143,7 @@ export class SdkStateStore {
   async deny(): Promise<void> {
     if (!this.loaded) await this.load();
     this.enabledChoice = false;
+    this.keepStoredUnless(Promise.resolve(true));
     if (!(await this.write()) && !(await this.write())) throw new Error('The consent choice could not be saved');
     this.forget();
   }
@@ -171,6 +192,14 @@ export class SdkStateStore {
     this.leftover = false;
   }
 
+  /** In line with the writes: the ones after it replace the stored file only
+   *  if [replaceable]. */
+  private keepStoredUnless(replaceable: Promise<boolean>): void {
+    this.writes = this.writes.then(async () => {
+      this.keepStored = !(await replaceable);
+    });
+  }
+
   private async persist(): Promise<void> {
     await this.write();
   }
@@ -178,6 +207,7 @@ export class SdkStateStore {
   /** Queue a write of the state; false when the file could not be written. */
   private write(): Promise<boolean> {
     const written = this.writes.then(async () => {
+      if (this.keepStored) return false;
       try {
         return await this.files.write(FILE, this.serialize());
       } catch {

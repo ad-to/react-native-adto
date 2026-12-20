@@ -16,6 +16,7 @@ All notable changes to react-native-adto are documented here. The format follows
 ### Fixed
 
 - Nothing waiting on a read, a retry or a link lookup is sent after an opt-out: event batches, clicks, opens, install retries, claims and clock-correction resends.
+- If the saved choice can't be read, the SDK sends nothing until it can, or until the app calls `setEnabled` again.
 - The Android library's version matched an older release; it is now the package's.
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
