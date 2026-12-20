@@ -107,10 +107,11 @@ export class SdkStateStore {
   }
 
   /** Read an unreadable file again. True when it could be read this time and
-   *  the app had not answered meanwhile. */
-  async reread(): Promise<boolean> {
+   *  the app had not answered meanwhile. [onDenial] runs as a saved denial
+   *  takes effect, before any other code can see the state as readable. */
+  async reread(onDenial: () => void): Promise<boolean> {
     await this.load();
-    return this.unreadable && !this.answered && (await this.read());
+    return this.unreadable && !this.answered && (await this.read(onDenial));
   }
 
   /** The app is answering over an unreadable choice, and owes the clearing of
@@ -122,7 +123,7 @@ export class SdkStateStore {
 
   /** Take what the file says; false when that is nothing: it cannot be read,
    *  or the app answered first. */
-  private async read(): Promise<boolean> {
+  private async read(onDenial?: () => void): Promise<boolean> {
     let raw: string | null = null;
     let failed = false;
     try {
@@ -147,6 +148,7 @@ export class SdkStateStore {
     }
     if (marked) this.logoutMarked = true;
     if (this.logoutMarked) this.applyLogout(raw != null);
+    if (this.denied) onDenial?.();
     return true;
   }
 

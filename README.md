@@ -302,8 +302,9 @@ to name the customer.
 Handle the error: `setEnabled(false)` rejects with an `AdtoError` of type `configuration` when the
 phone's storage could not save the opt-out (tried twice) or clear the queued events. Collection
 stays off while the app runs, and `setEnabled(true)` rejects too until `setEnabled(false)`
-succeeds. An opt-out that was never saved is lost on restart. A saved one is finished by the next
-`initialize`, which rejects if the clearing fails again.
+succeeds. An opt-out that was never saved is lost on restart: the previous choice and the queued
+events are still on the phone, so after a saved yes the next launch collects and sends them. A
+saved one is finished by the next `initialize`, which rejects if the clearing fails again.
 
 ```ts
 try {
@@ -323,11 +324,17 @@ A saved choice that cannot be read is not taken for no choice:
   shape, is corrupt: the SDK stays off on every launch until you call `setEnabled`.
 
 So call `setEnabled` at start-up with the answer your consent manager holds, and await it. It
-replaces an unreadable choice, and after your answer, none of it is sent. `setEnabled(true)` first
-clears the stored events: calls are ignored until the queue cleanup succeeds, and if it fails
-`setEnabled` rejects with an `AdtoError` of type `configuration` and collection stays off until a
-later call succeeds. A `logout` made while the choice cannot be read is recorded and applied once
-it can.
+replaces an unreadable choice, and once the new answer is saved, nothing stored before it is sent.
+`setEnabled(true)` first clears the stored events: calls are ignored until the queue cleanup
+succeeds, and if it fails `setEnabled` rejects with an `AdtoError` of type `configuration` and
+collection stays off until a later call succeeds. A `logout` made while the choice cannot be read
+is recorded and applied once it can.
+
+A `setEnabled` that rejects holds for the current run of the app only. If the answer could not be
+saved, or the stored events could not be cleared before a yes, the previous choice and the queued
+events stay on the phone, and the next launch reads that choice again: a saved yes collects and
+sends them. So call `setEnabled` again until it succeeds, and at every start-up.
+
 The SDK prints a warning for this even with debug logging off.
 
 More: [Events](https://docs.adto.app/sdk/events/) and

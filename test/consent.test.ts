@@ -860,6 +860,169 @@ describe('a saved choice that cannot be read', () => {
     expect(h.events()).toEqual([]);
   });
 
+  /** A start that cannot read [saved], then a foreground read that can, its
+   *  read of [file] held until the returned gate is released. */
+  async function foreground(saved: string, file: string) {
+    launchOn('ios', saved);
+    failing = true;
+    await sdk.initialize(config);
+    failing = false;
+    const slow = holdRead(file);
+    h.appStateChange('active');
+    await h.settle();
+    return slow;
+  }
+
+  /** Make the native writes [fails] names fail; the returned function ends that. */
+  function failWrites(fails: (name: string) => boolean): () => void {
+    const write = h.native.writeState!;
+    h.native.writeState = async (name, contents) => (fails(name) ? false : write(name, contents));
+    return () => {
+      h.native.writeState = write;
+    };
+  }
+
+  /** The names of the events [requests] carried. */
+  const sentNames = (requests = h.requests) =>
+    requests.filter((r) => r.path === '/api/v1/events').flatMap((r) => JSON.parse(r.body).events.map((e: any) => e.event_name));
+
+  /** Runs [during] from inside the state write the foreground read makes for
+   *  a logout record: after the read has applied what was saved, and before
+   *  the foreground's own code goes on. */
+  async function asTheReadApplies(saved: string, during: () => void): Promise<void> {
+    launchOn('ios', saved);
+    failing = true;
+    await sdk.initialize(config);
+    await sdk.logout();
+    failing = false;
+    const write = h.native.writeState!;
+    let ran = false;
+    h.native.writeState = (name, contents) => {
+      if (name === state && !ran) {
+        ran = true;
+        during();
+      }
+      return write(name, contents);
+    };
+    h.appStateChange('active');
+    await h.settle();
+    expect(ran).toBe(true);
+  }
+
+  it('makes a yes wait for the clearing of a denial the foreground read has just applied', async () => {
+    let yes!: Promise<void>;
+    await asTheReadApplies(denial, () => (yes = sdk.setEnabled(true)));
+    await yes;
+    await sdk.flush();
+    await h.settle();
+    expect(sentNames()).not.toContain('old');
+  });
+
+  it('keeps a failed no given as the foreground read applies a saved yes', async () => {
+    let no!: Promise<void>;
+    let restore!: () => void;
+    await asTheReadApplies(named, () => {
+      restore = failWrites((name) => name === state);
+      no = expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
+    });
+    await no;
+    restore();
+    await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+    expect(await sdk.isEnabled()).toBe(false);
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    await h.settle();
+    expect(sentNames()).not.toContain('old');
+  });
+
+  /** Each place a call can land between the release of a foreground read and
+   *  well past the end of what follows it, one microtask apart. */
+  describe('an answer at every point of a foreground read', () => {
+    const positions = 96;
+
+    async function sweep(run: (position: number) => Promise<void>): Promise<void> {
+      const failed: string[] = [];
+      for (let position = 0; position < positions; position++) {
+        h = new Harness();
+        try {
+          await run(position);
+        } catch (e) {
+          failed.push(`at ${position}: ${(e as Error).message}`);
+        } finally {
+          // A position that failed may still be starting up.
+          await h.settle();
+          await sdk.dispose();
+        }
+      }
+      expect(failed).toEqual([]);
+    }
+
+    async function turns(count: number): Promise<void> {
+      for (let i = 0; i < count; i++) await null;
+    }
+
+    it.each([state, marker])('a yes over a saved denial, the read of %s held', async (file) => {
+      await sweep(async (position) => {
+        const slow = await foreground(denial, file);
+        slow.release();
+        await turns(position);
+        // The sweep begins before the read is applied and ends past the clear.
+        if (position === 0) expect(disk.get(queue)).toBe(stored);
+        if (position === positions - 1) expect(disk.get(queue)).toBe('');
+        await sdk.setEnabled(true);
+        await h.settle();
+        await sdk.flush();
+        await h.settle();
+        expect(sentNames()).not.toContain('old');
+      });
+    });
+
+    it.each([state, marker])('a yes over a saved denial that cannot be cleared, the read of %s held', async (file) => {
+      await sweep(async (position) => {
+        const slow = await foreground(denial, file);
+        const restore = failWrites((name) => name === queue);
+        slow.release();
+        await turns(position);
+        await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+        await h.settle();
+        expect(await sdk.isEnabled()).toBe(false);
+        expect(h.paths).toEqual([]);
+        restore();
+        await sdk.setEnabled(false);
+        await sdk.setEnabled(true);
+        await h.settle();
+        await sdk.flush();
+        expect(sentNames()).not.toContain('old');
+      });
+    });
+
+    it.each([state, marker])('a no that cannot be saved over a saved yes, the read of %s held', async (file) => {
+      await sweep(async (position) => {
+        const slow = await foreground(named, file);
+        slow.release();
+        await turns(position);
+        // What was sent before the no was sent under the saved yes.
+        const before = h.requests.length;
+        if (position === 0) expect(before).toBe(0);
+        if (position === positions - 1) expect(sentNames()).toContain('old');
+        const restore = failWrites((name) => name === state);
+        await expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
+        await h.settle();
+        await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+        restore();
+        // Writable again is not enough: the no itself has to succeed first.
+        await expect(sdk.setEnabled(true)).rejects.toMatchObject({ type: 'configuration' });
+        expect(await sdk.isEnabled()).toBe(false);
+        await sdk.setEnabled(false);
+        await sdk.setEnabled(true);
+        await h.settle();
+        await sdk.flush();
+        await h.settle();
+        expect(sentNames(h.requests.slice(before))).not.toContain('old');
+      });
+    });
+  });
+
   it.each(['[{"enabled":true}]', '[{"enabled":false}]', '{"enabled":1,"was":{"enabled":true}}'])(
     'takes no choice from JSON of the wrong shape: %j',
     async (saved) => {

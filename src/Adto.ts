@@ -1434,15 +1434,21 @@ export class AdtoSdk {
     try {
       await this.initPromise;
       const disposals = this.disposals;
-      if (!(await this.sdkState.reread()) || disposals !== this.disposals) return;
-      if (this.sdkState.denied) {
-        // Held like an opt-out: a yes waits for the clearing, and is refused
-        // if it failed.
-        const discard = (this.optOut = this.discardSaved());
+      const generation = this.consentGeneration;
+      let discard = null as Promise<void> | null;
+      // A saved denial is held like an opt-out from the moment it takes
+      // effect: a yes waits for this clearing, and is refused if it failed.
+      const read = await this.sdkState.reread(() => {
+        if (disposals === this.disposals) discard = this.optOut = this.discardSaved();
+      });
+      if (discard) {
         await discard;
+        // Never over a newer opt-out's.
         if (this.optOut === discard) this.optOut = null;
         return;
       }
+      // An opt-out made meanwhile does its own work.
+      if (!read || disposals !== this.disposals || generation !== this.consentGeneration) return;
       await this.loadSdkConfig();
       await this.startTelemetry();
       await this.trackAppInstallIfNeeded();
@@ -2225,19 +2231,24 @@ export class AdtoSdk {
    * call it at start-up with the answer your consent manager holds. Meanwhile
    * `logout` is recorded and applied once the state can be read.
    *
-   * Either answer replaces an unreadable choice, and what was stored before is
-   * never sent after it. `true` first clears the stored events: collection
+   * Either answer replaces an unreadable choice, and once it is saved, nothing
+   * stored before it is sent. `true` first clears the stored events: collection
    * stays off and calls are ignored until the queue cleanup succeeds, so await
    * it.
    *
    * @throws AdtoError of type `configuration` when the opt-out could not be
    * saved, or was saved but the queued events could not be cleared.
    * Collection stays off in this process, and `true` rejects too until a
-   * `false` succeeds. An opt-out that was never saved is lost on restart. A
-   * saved one is finished by the next `initialize`, which rejects if the
-   * clearing fails again. Also thrown by `true` over an unreadable choice when
-   * the stored events could not be cleared: collection stays off, and `true`
-   * can be called again.
+   * `false` succeeds. Also thrown by `true` over an unreadable choice when the
+   * stored events could not be cleared: collection stays off, and `true` can
+   * be called again.
+   *
+   * A rejected answer holds for this process only. When it was not saved, or
+   * the stored events could not be cleared before a yes, the previous choice
+   * and the queued events stay on the device, and the next launch reads that
+   * choice again: a saved yes collects and sends them. A saved opt-out whose
+   * clearing failed is finished by the next `initialize`, which rejects if it
+   * fails again.
    */
   async setEnabled(enabled: boolean): Promise<void> {
     this.ensureInitialized();
