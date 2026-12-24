@@ -101,7 +101,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 
 | Member | Signature | Notes |
 |---|---|---|
-| `identify` | `identify(input: { customerId: string; name?: string; email?: string; phone?: string; gender?: AdtoGender }): Promise<void>` | Names the user; later events carry the id until `logout()`. The first identify of a new user on a fresh install is their signup lead. An identify with the same fields as the last one is skipped. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. `gender` is `'female'` or `'male'`. |
+| `identify` | `identify(input: { customerId: string; name?: string; email?: string; phone?: string; gender?: AdtoGender; signInMethod?: AdtoSignInMethod }): Promise<void>` | Names the user; later events carry the id until `logout()`. The first identify of a new user on a fresh install is their signup lead. An identify with the same fields as the last one is skipped. Pass `name`, `email` and `phone` whenever the app has them: the dashboard's Customers page shows and searches them. `gender` is `'female'` or `'male'`. `signInMethod` is how the customer signed up or signed in, for example `'google'`; `'unknown'`, the default, is not sent, and any other value counts as unknown. |
 | `trackConversion` | `trackConversion(conversion: AdtoConversion): Promise<void>` | A purchase, renewal, refund or cancel. With `transactionId` and `store`, one purchase reported twice counts once; a refund subtracts, a cancel counts nothing. |
 | `trackEvent` | `trackEvent(eventName: string, data?: object): Promise<void>` | A custom event; `data` becomes its metadata. |
 | `trackScreenView` | `trackScreenView(name: string, params?: Record<string, unknown>): Promise<void>` | A screen the app showed, outside every event total; the dashboard lists the screens people reached after a link opened the app, and each customer's and install's app sessions with their screens. The name is cut to 200 characters (an empty one sends nothing); `params` keeps strings (cut to 256), finite numbers and booleans. Carries the previous screen reported. |
@@ -114,6 +114,8 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 `AdtoConversion`: `revenue` (required, ≥ 0), `currency`, `eventName` (default the transaction type), `productId`, `transactionId`, `originalTransactionId` (a renewal or refund names its first purchase), `store` (`'app_store' | 'play'`), `purchaseType` (`'one_time' | 'subscription'`), `quantity`, `appStoreJws` (iOS: a StoreKit 2 `jwsRepresentation`; the server verifies it and takes the transaction id, price and currency from it), `transactionType` (`'purchase' | 'refund' | 'cancel'`, default `'purchase'`), `metadata`.
 
 `type AdtoGender = 'female' | 'male'`
+
+`type AdtoSignInMethod = 'unknown' | 'email' | 'google' | 'apple' | 'facebook' | 'github' | 'phone' | 'guest' | 'other'` (`email` is email and password)
 
 `NavigationRefLike` is structural: `addListener('state', callback)`, `getCurrentRoute()` and optionally `isReady()`, as React Navigation's and Expo Router's container refs have. The SDK depends on neither library. `ScreenTrackingOptions`: `debounceMs` (350), `captureParams` (none), `nameOf` (`route.name`; null skips the route).
 

@@ -8,6 +8,7 @@ export type {
   AdtoGender,
   AdtoLinkFields,
   AdtoPurchaseType,
+  AdtoSignInMethod,
   AdtoStore,
   AdtoSubscription,
   AdtoTransactionType,

@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'crypto';
 import type { AdtoSdk } from '../src/Adto';
 import { AdtoError } from '../src/errors';
-import type { AdtoGender } from '../src/index';
+import type { AdtoGender, AdtoSignInMethod } from '../src/index';
 import type { AdtoLinkClick } from '../src/models/click';
 import type { AdtoAppInstallResponse } from '../src/models/install';
 import { INSTALL_FILE } from '../src/internal/installState';
@@ -360,6 +360,124 @@ describe('events', () => {
     const identifies = h.events().filter((e) => e.type === 'identify');
     expect(identifies).toHaveLength(1);
     expect(identifies[0]).toMatchObject({ name: 'Ana', gender: 'f' });
+  });
+
+  it('an identify carries every sign-in method, and an unknown one is not sent', async () => {
+    const methods: AdtoSignInMethod[] = ['email', 'google', 'apple', 'facebook', 'github', 'phone', 'guest', 'other'];
+    await sdk.initialize(config);
+    await h.settle();
+    for (const signInMethod of methods) await sdk.identify({ customerId: 'u-1', signInMethod });
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'unknown' });
+    await sdk.flush();
+    await h.settle();
+    const events = h.events();
+    expect(events.map((e) => e.sign_in_method)).toEqual([...methods, undefined]);
+    expect(events[methods.length]).not.toHaveProperty('sign_in_method');
+  });
+
+  it('a sign-in method outside the list is unknown: logged in debug, never thrown, not sent', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await sdk.initialize({ ...config, enableDebugLogging: true });
+      await h.settle();
+      const lines = () => log.mock.calls.filter(([m]) => String(m).includes('signInMethod')).length;
+      // What a caller without TypeScript may pass, a value String() throws on included.
+      const wrong: unknown[] = ['Google', 'twitter', '', 7, {}, ['google'], Object.create(null), Symbol('google')];
+      for (const [i, value] of wrong.entries()) {
+        await sdk.identify({ customerId: 'u-1', name: `n${i}`, signInMethod: value as AdtoSignInMethod });
+        expect(lines()).toBe(i + 1);
+      }
+      // Absent and unknown are no mistakes: not logged.
+      await sdk.identify({ customerId: 'u-1', name: 'null', signInMethod: null as unknown as AdtoSignInMethod });
+      await sdk.identify({ customerId: 'u-1', name: 'unknown', signInMethod: 'unknown' });
+      await sdk.identify({ customerId: 'u-1', name: 'absent' });
+      expect(lines()).toBe(wrong.length);
+      await sdk.flush();
+      await h.settle();
+      expect(h.events()).toHaveLength(wrong.length + 3);
+      for (const e of h.events()) expect(e).not.toHaveProperty('sign_in_method');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('an identify without a sign-in method stores the key earlier versions stored', async () => {
+    const stored = () => JSON.parse(h.files.files.get('.adto_sdk_state.json')!).last_identify;
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', name: 'Ana' });
+    expect(stored()).toBe('["u-1","Ana",null,null]');
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', signInMethod: 'unknown' }); // the same call: skipped
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', gender: 'female' });
+    expect(stored()).toBe('["u-1","Ana",null,null,"female"]');
+    await sdk.flush();
+    await h.settle();
+    expect(h.events()).toHaveLength(2);
+  });
+
+  it.each([
+    ['without a gender', ['u-1', 'Ana', null, null], undefined],
+    ['with a gender', ['u-1', 'Ana', null, null, 'female'], 'female' as const],
+  ])('an identify stored before sign-in methods, %s, is not sent again; one with a method is', async (_, key, gender) => {
+    h.files.files.set('.adto_sdk_state.json', JSON.stringify({ customer_id: 'u-1', last_identify: JSON.stringify(key) }));
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', gender });
+    await sdk.flush();
+    await h.settle();
+    expect(h.events()).toEqual([]);
+    await sdk.identify({ customerId: 'u-1', name: 'Ana', gender, signInMethod: 'apple' });
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().map((e) => e.sign_in_method)).toEqual(['apple']);
+  });
+
+  it('a changed sign-in method is sent, a repeated one is skipped, over a relaunch too, and logout forgets it', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google' });
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google' }); // skipped
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'apple' });
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google' });
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google', gender: 'male' });
+    await sdk.dispose(); // flushes
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google', gender: 'male' }); // skipped
+    await sdk.logout();
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google', gender: 'male' });
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().map((e) => [e.sign_in_method, e.gender])).toEqual([
+      ['google', undefined],
+      ['apple', undefined],
+      ['google', undefined],
+      ['google', 'm'],
+      ['google', 'm'],
+    ]);
+  });
+
+  it('an identify that failed to send keeps its sign-in method over a restart', async () => {
+    h.responses['/api/v1/events'] = { status: 503, body: '{}' };
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'phone' });
+    await sdk.flush();
+    await h.settle();
+    const [refused] = h.events();
+    expect(refused.sign_in_method).toBe('phone');
+    await sdk.dispose();
+
+    delete h.responses['/api/v1/events'];
+    h.requests = [];
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await sdk.flush();
+    await h.settle();
+    expect(h.events()).toHaveLength(1);
+    expect(h.events()[0]).toMatchObject({ sign_in_method: 'phone', client_event_id: refused.client_event_id });
   });
 
   it('screen views carry the previous screen and only primitive params', async () => {
@@ -911,6 +1029,22 @@ describe('consent mode', () => {
     const identifies = h.events().filter((e) => e.type === 'identify');
     expect(identifies).toHaveLength(1);
     expect(identifies[0]).toMatchObject({ customer_id: 'u-1', gender: 'm' });
+  });
+
+  it('identifies with a sign-in method made while collection is off wait over a restart, in order', async () => {
+    await sdk.initialize(waiting);
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'google' });
+    await sdk.identify({ customerId: 'u-1', signInMethod: 'apple' });
+    await h.settle();
+    await sdk.dispose();
+    expect(h.paths).toEqual([]);
+    sdk = h.sdk();
+    await sdk.initialize(waiting);
+    await sdk.setEnabled(true);
+    await sdk.flush();
+    await h.settle(40);
+    const identifies = h.events().filter((e) => e.type === 'identify');
+    expect(identifies.map((e) => e.sign_in_method)).toEqual(['google', 'apple']);
   });
 
   it('sends nothing until setEnabled(true), then the install, the held events and the link report', async () => {

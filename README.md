@@ -234,14 +234,15 @@ app, so the dashboard shows them per link.
 
 ```ts
 // Call after sign-up, after every sign-in, and at launch when a session is restored.
-// Pass name, email, phone and gender ('female' or 'male') whenever the app has them;
-// leave out the ones it doesn't.
+// Pass name, email, phone and gender ('female' or 'male') whenever the app has them, and
+// signInMethod when the user signs up or signs in; leave out the ones it doesn't.
 await Adto.identify({
   customerId: user.id,
   name: user.name,
   email: user.email,
   phone: user.phone,
   gender: user.gender,
+  signInMethod: 'google', // email, google, apple, facebook, github, phone, guest or other
 });
 
 // A purchase. The same transactionId is counted only once.

@@ -60,6 +60,19 @@ export type AdtoPurchaseType = 'one_time' | 'subscription';
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
 /** A customer's gender. */
 export type AdtoGender = 'female' | 'male';
+/** How a customer signed up or signed in: `email` is email and password,
+ *  `guest` a guest or anonymous account. `unknown`, the default, is not sent. */
+export type AdtoSignInMethod = 'unknown' | 'email' | 'google' | 'apple' | 'facebook' | 'github' | 'phone' | 'guest' | 'other';
+const SIGN_IN_METHODS: readonly unknown[] = [
+  'email',
+  'google',
+  'apple',
+  'facebook',
+  'github',
+  'phone',
+  'guest',
+  'other',
+] satisfies AdtoSignInMethod[];
 
 /** Link fields for create and update. On update, '' clears a field and an
  *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
@@ -1974,17 +1987,28 @@ export class AdtoSdk {
     phone?: string;
     /** The customer's gender, sent to Meta with the customer's other details. */
     gender?: AdtoGender;
+    /** How the customer signed up or signed in, for example
+     *  `signInMethod: 'google'`. Leave it out when the app does not know it,
+     *  as when it restores a session at launch. */
+    signInMethod?: AdtoSignInMethod;
   }): Promise<void> {
     this.ensureInitialized();
     // Without TypeScript a caller may pass anything else: it is not sent.
     const gender = input.gender === 'female' || input.gender === 'male' ? input.gender : null;
-    // Gender joins the key only when given, so a key stored before gender existed still matches.
+    // An unknown method is not sent, so it cannot replace one the server has.
+    const method = SIGN_IN_METHODS.includes(input.signInMethod) ? input.signInMethod : null;
+    if (method == null && input.signInMethod != null && input.signInMethod !== 'unknown') {
+      this.log(`identify: signInMethod is none of ${SIGN_IN_METHODS.join(', ')}; treated as unknown`);
+    }
+    // Gender and method join the key only when given, so a key stored before they existed still
+    // matches. With a method the gender keeps its place, so neither reads as the other.
     const key = JSON.stringify([
       input.customerId,
       input.name ?? null,
       input.email ?? null,
       input.phone ?? null,
-      ...(gender == null ? [] : [gender]),
+      ...(gender == null && method == null ? [] : [gender]),
+      ...(method == null ? [] : [method]),
     ]);
     if (key === this.sdkState.lastIdentify) return;
     await this.sdkState.setCustomerId(input.customerId, this.sdkState.enabled ? key : null);
@@ -1995,6 +2019,7 @@ export class AdtoSdk {
       ...(input.email != null ? { email: input.email } : {}),
       ...(input.phone != null ? { phone: input.phone } : {}),
       ...(gender != null ? { gender: gender === 'female' ? 'f' : 'm' } : {}),
+      ...(method != null ? { sign_in_method: method } : {}),
     });
   }
 
