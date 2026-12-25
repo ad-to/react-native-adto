@@ -392,6 +392,31 @@ describe('install referrers', () => {
     expect(tie.store).toBe('google_play');
   });
 
+  const oemStores = ['huawei', 'samsung', 'xiaomi', 'vivo'];
+
+  it('a referrer that names the click beats a later one that does not, from either side', () => {
+    for (const oem of oemStores) {
+      for (const [clicked, other] of [
+        ['google_play', oem],
+        [oem, 'google_play'],
+      ]) {
+        const r = pickWinner({
+          [other]: entry(other, { status: 'ok', referrer: 'utm_source=(not set)', installBeginTs: 2000 }),
+          [clicked]: entry(clicked, { status: 'ok', referrer: 'adto_click=p', installBeginTs: 1000 }),
+        });
+        expect([clicked, r.store, r.referrer]).toEqual([clicked, clicked, 'adto_click=p']);
+      }
+    }
+  });
+
+  it('where no referrer names a click, the latest still wins', () => {
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: 'utm_source=a', installBeginTs: 1000 }),
+      samsung: entry('samsung', { status: 'ok', referrer: 'utm_source=b', installBeginTs: 2000 }),
+    });
+    expect(r.store).toBe('samsung');
+  });
+
   it('no referrer anywhere: Play describes the read, an ok read without one is organic', () => {
     expect(pickWinner({ google_play: entry('google_play', { status: 'ok', referrer: '' }) }).status).toBe('organic');
     expect(pickWinner({ google_play: entry('google_play', { status: 'service_unavailable' }) }).status).toBe('service_unavailable');

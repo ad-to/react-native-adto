@@ -1,8 +1,9 @@
 /**
  * Install-referrer reads (Android): every store's referrer through the
- * native readers, and the one the install registration carries. Winner rule
- * (Branch `InstallReferrers.kt`): among stores that returned a non-empty,
- * non-organic referrer, the latest install-begin time wins; Google Play wins
+ * native readers, and the one the install registration carries. Winner rule:
+ * among stores that returned a non-empty, non-organic referrer, one that
+ * names a click (`adto_click`) beats one that does not; then the latest
+ * install-begin time wins (Branch `InstallReferrers.kt`), and Google Play wins
  * ties and unknown times.
  */
 
@@ -115,6 +116,10 @@ export function noReferrer(status: string, waitMs = 0, attempts = 0): ReferrerRe
 
 export const hasReferrer = (r: ReferrerResult): boolean => r.referrer != null && r.referrer !== '';
 
+/** The click a referrer names, as the server reads it. */
+const CLICK_TAG = /adto_click=[A-Za-z0-9_-]/;
+const namesClick = (s: StoreReferrer): boolean => CLICK_TAG.test(s.referrer ?? '');
+
 /** Pure winner selection over every store's read. */
 export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number): ReferrerResult {
   const entries = Object.values(all);
@@ -124,6 +129,7 @@ export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number):
   const order = ALL_STORES as readonly string[];
   if (candidates.length) {
     candidates.sort((a, b) => {
+      if (namesClick(a) !== namesClick(b)) return namesClick(a) ? -1 : 1;
       const ta = a.installBeginTs ?? 0;
       const tb = b.installBeginTs ?? 0;
       if (ta !== tb) return tb - ta; // latest install-begin first
