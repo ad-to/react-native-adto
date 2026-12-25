@@ -10,6 +10,9 @@ All notable changes to react-native-adto are documented here. The format follows
 
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have, so it read `not_available` in every app.
+- **Android: release builds with R8 lost the Samsung and Xiaomi referrers.** Code shrinking (on
+  by default in Expo SDK 58) removed the classes the SDK looks up by name in both store
+  libraries. The package now ships the keep rules; apps change nothing.
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
   A newer click takes precedence even if it resolves first. `getInitialLink()` consumes only

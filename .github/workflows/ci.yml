@@ -105,6 +105,22 @@ jobs:
         working-directory: example/android
       - run: ./gradlew :app:assembleDebug --console=plain
         working-directory: example/android
+      # R8 (on by default in Expo SDK 58) removes what is only looked up by
+      # name, so build in release with and without the store libraries.
+      - name: Release build without the store libraries
+        working-directory: example/android
+        run: ./gradlew :app:assembleRelease -Pandroid.enableMinifyInReleaseBuilds=true -PreactNativeArchitectures=arm64-v8a --console=plain
+      - name: Release build with the store libraries
+        working-directory: example/android
+        run: |
+          cat >> app/build.gradle <<'EOF'
+          dependencies {
+              implementation 'store.galaxy.samsung.installreferrer:samsung_galaxystore_install_referrer:4.0.0'
+              implementation 'com.miui.referrer:homereferrer:1.0.0.7'
+          }
+          EOF
+          ./gradlew :app:assembleRelease -Pandroid.enableMinifyInReleaseBuilds=true -PreactNativeArchitectures=arm64-v8a --console=plain
+      - run: tool/check_r8_keeps.sh example/android/app/build/outputs/apk/release/app-release.apk
 
   ios:
     name: iOS build (module Swift via the example)

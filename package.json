@@ -58,6 +58,7 @@
     "plugin/build",
     "app.plugin.js",
     "android/build.gradle",
+    "android/consumer-rules.pro",
     "android/src/main",
     "ios/*.podspec",
     "ios/*.swift",
