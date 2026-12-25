@@ -7,6 +7,8 @@
 #   - the framework-free native reads (flutter_adto android/.../app/adto/core
 #     and the four Swift files below), which the Expo module only maps, and the
 #     iOS privacy manifest, which declares what they read
+#   - the R8 rules that keep what those reads look up by name, and the script
+#     that checks them on a release APK
 #
 #   tool/sync_shared.sh            copy from ../adto and ../flutter_adto
 #   tool/sync_shared.sh --check    exit 1 when anything differs
@@ -42,6 +44,14 @@ for pair in "${pairs[@]}"; do
   fi
 done
 
+for f in android/consumer-rules.pro tool/check_r8_keeps.sh; do
+  if [ "${1:-}" = "--check" ]; then
+    cmp -s "$flutter/$f" "$here/$f" || { echo "differs: $f"; status=1; }
+  else
+    cp "$flutter/$f" "$here/$f"
+  fi
+done
+
 ios_from="$flutter/ios/flutter_adto/Sources/flutter_adto"
 mkdir -p "$here/ios/Shared"
 for f in $swift_files PrivacyInfo.xcprivacy; do
@@ -58,4 +68,4 @@ if [ "${1:-}" = "--check" ]; then
   [ $status -eq 0 ] && echo "shared files in sync"
   exit $status
 fi
-echo "copied the wire fixtures, url-cases.json and the shared native files"
+echo "copied the wire fixtures, url-cases.json, the shared native files and the R8 rules"

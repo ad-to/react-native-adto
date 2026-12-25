@@ -126,6 +126,30 @@ describe('the install sentinel', () => {
     const next = await new InstallStateStore(files).begin(5);
     expect(next).toMatchObject({ kind: 'start', state: { recoveredFrom: 'lost-1', attempt: 1 } });
   });
+
+  it('referrer_sent survives a restart, is false in a file without it, and starts over with a recovery and a reinstall', async () => {
+    const files = memoryFiles();
+    const sent = async () => (await new InstallStateStore(files).load())!.referrerSent;
+    const store = new InstallStateStore(files);
+
+    await store.begin(1000);
+    await store.markTracked({ installId: 'i', referrerClaimed: false, referrerStatus: 'error' });
+    expect(await sent()).toBe(false);
+    await store.markReferrerSent();
+    expect(await sent()).toBe(true);
+
+    const { referrer_sent: _, ...older } = JSON.parse(files.files.get(INSTALL_FILE)!);
+    expect(older.v).toBe(2); // an older SDK still reads the file
+    files.files.set(INSTALL_FILE, JSON.stringify(older));
+    expect(await sent()).toBe(false);
+
+    await store.markReferrerSent();
+    await store.beginRecovery('i');
+    expect(await sent()).toBe(false);
+
+    await store.markReferrerSent();
+    expect(await store.begin(2000)).toMatchObject({ state: { referrerSent: false } });
+  });
 });
 
 describe('the SDK state', () => {

@@ -4,7 +4,7 @@ import { classifyInstallState } from '../src/internal/installClassifier';
 import { LinkDeduper } from '../src/internal/linkDeduper';
 import { isSensitiveUrl } from '../src/internal/linkFilter';
 import { PasteboardGate } from '../src/internal/pasteboardGate';
-import { noReferrer, pickWinner, readInstallReferrer, storeReferrerFrom } from '../src/internal/referrers';
+import { isDefinitiveStatus, noReferrer, pickWinner, readInstallReferrer, storeReferrerFrom } from '../src/internal/referrers';
 import { backoffDelayMs, installRetryDecision, parseRetryAfterMs, shouldDropEventBatch } from '../src/internal/retryPolicy';
 import { screenParams } from '../src/internal/screenParams';
 import { parseUri } from '../src/internal/uri';
@@ -390,6 +390,100 @@ describe('install referrers', () => {
       google_play: entry('google_play', { status: 'ok', referrer: 'y', installBeginTs: 5 }),
     });
     expect(tie.store).toBe('google_play');
+  });
+
+  const oemStores = ['huawei', 'samsung', 'xiaomi', 'vivo'];
+  const transient = ['timeout', 'service_unavailable', 'error'];
+  const playOrganic = 'utm_source=google-play&utm_medium=organic';
+
+  it('a referrer that names the click beats a later one that does not, from either side', () => {
+    for (const oem of oemStores) {
+      for (const [clicked, other] of [
+        ['google_play', oem],
+        [oem, 'google_play'],
+      ]) {
+        const r = pickWinner({
+          [other]: entry(other, { status: 'ok', referrer: 'utm_source=(not set)', installBeginTs: 2000 }),
+          [clicked]: entry(clicked, { status: 'ok', referrer: 'adto_click=p', installBeginTs: 1000 }),
+        });
+        expect([clicked, r.store, r.referrer]).toEqual([clicked, clicked, 'adto_click=p']);
+      }
+    }
+  });
+
+  it('where no referrer names a click, the latest still wins', () => {
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: 'utm_source=a', installBeginTs: 1000 }),
+      samsung: entry('samsung', { status: 'ok', referrer: 'utm_source=b', installBeginTs: 2000 }),
+    });
+    expect(r.store).toBe('samsung');
+  });
+
+  it('the store that installed the app keeps the read open until it answers', () => {
+    for (const oem of oemStores) {
+      for (const status of transient) {
+        // Play has nothing, or something that names no click.
+        for (const play of [playOrganic, 'utm_source=(not set)']) {
+          const r = pickWinner({
+            google_play: entry('google_play', { status: 'ok', referrer: play }),
+            [oem]: entry(oem, { status, installer: true }),
+          });
+          const organic = play === playOrganic;
+          expect([oem, r.status, r.store, r.referrer]).toEqual([oem, status, organic ? oem : 'google_play', organic ? null : play]);
+          expect(isDefinitiveStatus(r.status)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("another store's ad referrer is kept while the installer has not answered", () => {
+    const ad = 'utm_source=apps.facebook.com&utm_content=x';
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: ad, installBeginTs: 1000 }),
+      samsung: entry('samsung', { status: 'error', installer: true }),
+    });
+    expect(r).toMatchObject({ referrer: ad, store: 'google_play', installBeginTs: 1000, status: 'error' });
+    expect(isDefinitiveStatus(r.status)).toBe(false);
+  });
+
+  it('a referrer that names the click settles it all the same', () => {
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: 'adto_click=p' }),
+      samsung: entry('samsung', { status: 'timeout', installer: true }),
+    });
+    expect(r).toMatchObject({ status: 'ok', referrer: 'adto_click=p' });
+  });
+
+  it('only the store that installed the app can keep a read open', () => {
+    for (const oem of oemStores) {
+      for (const status of transient) {
+        const r = pickWinner({
+          google_play: entry('google_play', { status: 'organic', referrer: playOrganic, installer: true }),
+          [oem]: entry(oem, { status }),
+        });
+        expect([oem, status, r.status]).toEqual([oem, status, 'organic']);
+      }
+    }
+  });
+
+  it('an installer store that answered, or never can, is settled', () => {
+    for (const status of ['organic', 'not_available', 'feature_not_supported']) {
+      const r = pickWinner({
+        google_play: entry('google_play', { status: 'organic', referrer: playOrganic }),
+        samsung: entry('samsung', { status, installer: true }),
+      });
+      expect([status, isDefinitiveStatus(r.status)]).toEqual([status, true]);
+    }
+  });
+
+  it('takes from the native map which store installed the app', async () => {
+    const read = await readInstallReferrer({
+      isAndroid: true,
+      timeoutMs: 100,
+      oemStores: true,
+      native: async () => ({ google_play: { status: 'organic' }, samsung: { status: 'timeout', installer: true } }),
+    });
+    expect(read.result.status).toBe('timeout');
   });
 
   it('no referrer anywhere: Play describes the read, an ok read without one is organic', () => {

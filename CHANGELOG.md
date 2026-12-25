@@ -4,6 +4,25 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
+  that Samsung's library does not have. This concerns only apps that add the store's library. A
+  Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow
+  one does not hold the main thread.
+- **Android: release builds with R8 lost the Samsung and Xiaomi referrers.** Code shrinking (on
+  by default in Expo SDK 58) removed the classes the SDK looks up by name in both store
+  libraries. The package now ships the keep rules; apps change nothing. This concerns only apps
+  that add the store's library.
+- **Android: a referrer without AdTo's click could win over the one that has it.** When stores
+  answer differently, a referrer that names a click now wins; before, the later install time
+  alone decided.
+- **Android: a store that was slow on the first launch was not asked again.** When the store that
+  installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
+  launches read again, at most five times.
+
 ## [1.2.0] - 2026-12-25
 
 **Ship a new native build with this update.** Part of the consent fix is in the Swift and Kotlin
