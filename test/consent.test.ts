@@ -283,6 +283,49 @@ it('drops a batch waiting for the install even when consent returns before the r
   expect(h.events().map((e) => e.event_name)).toEqual(['fresh']);
 });
 
+it('drops a batch taken as an opt-out begins, even when consent returns during the install try', async () => {
+  const install = gate();
+  h.answer = async (r) => {
+    if (r.path === installs) await install.wait;
+    return undefined;
+  };
+  const init = sdk.initialize(config);
+  await h.settle();
+  await sdk.identify({ customerId: 'old', email: 'old@example.com' });
+  await sdk.trackEvent('before');
+  const flush = sdk.flush();
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  install.release();
+  await Promise.all([init, flush]);
+  await h.settle();
+  await sdk.trackEvent('fresh');
+  await sdk.flush();
+  expect(h.events().map((e) => e.event_name)).toEqual(['fresh']);
+});
+
+it('drops events held from an earlier launch after a yes, a no and a yes at start-up', async () => {
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'old', email: 'old@example.com' });
+  await sdk.trackEvent('before');
+  await sdk.dispose();
+  const install = gate();
+  h.answer = async (r) => {
+    if (r.path === installs) await install.wait;
+    return undefined;
+  };
+  sdk = h.sdk();
+  await sdk.initialize(waiting);
+  await sdk.setEnabled(true);
+  await sdk.setEnabled(false);
+  await sdk.setEnabled(true);
+  install.release();
+  await h.settle();
+  await sdk.trackEvent('fresh');
+  await sdk.flush();
+  expect(h.events().map((e) => e.event_name)).toEqual(['fresh']);
+});
+
 it('does not send clicks or opens waiting for device reads during link resolution', async () => {
   h.deviceId = null;
   await sdk.initialize(config);

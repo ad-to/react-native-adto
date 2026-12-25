@@ -331,6 +331,8 @@ A saved choice that cannot be read is not taken for no choice:
   none (an empty file, the usual result of an interrupted write), or is valid JSON of the wrong
   shape, is corrupt: the SDK stays off on every launch until you call `setEnabled`.
 
+The SDK prints a warning in both cases, even with debug logging off.
+
 So call `setEnabled` at start-up with the answer your consent manager holds, and await it. It
 replaces an unreadable choice, and once the new answer is saved, nothing stored before it is sent.
 `setEnabled(true)` first clears the stored events: calls are ignored until the queue cleanup
@@ -342,8 +344,6 @@ A `setEnabled` that rejects holds for the current run of the app only. If the an
 saved, or the stored events could not be cleared before a yes, the previous choice and the queued
 events stay on the phone, and the next launch reads that choice again: a saved yes collects and
 sends them. So call `setEnabled` again until it succeeds, and at every start-up.
-
-The SDK prints a warning for this even with debug logging off.
 
 More: [Events](https://docs.adto.app/sdk/events/) and
 [Revenue](https://docs.adto.app/sdk/revenue/).
