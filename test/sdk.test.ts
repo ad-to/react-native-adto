@@ -1860,3 +1860,92 @@ describe('an answer whose body never arrives', () => {
     expect(new Set(h.events().map((e) => e.client_event_id)).size).toBe(1);
   });
 });
+
+describe('the store that installed the app has not answered', () => {
+  const ad = 'utm_source=apps.facebook.com&utm_content=x';
+  const click = 'adto_click=samsung-click-1&adto_l=demo/welcome';
+  const play = { status: 'ok', referrer: ad };
+  const samsungFailed = { status: 'error', installer: true };
+  const samsungClick = { status: 'ok', referrer: click, installer: true };
+
+  let answer: Record<string, unknown>;
+  let reads: number;
+  /** When set, the native read answers only once this completes. */
+  let held: Promise<void> | null;
+
+  beforeEach(() => {
+    answer = { google_play: play, samsung: samsungFailed };
+    reads = 0;
+    held = null;
+    h.native.getInstallReferrers = async () => {
+      reads++;
+      await held;
+      return answer;
+    };
+    h.answer = async (r) => {
+      if (!r.path.endsWith('/claim')) return undefined;
+      const claim = r.body.includes('adto_click') ? 'upgraded' : 'rejected';
+      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) };
+    };
+  });
+
+  const installs = () => h.bodies('/api/v1/app-installs');
+  const claims = () => h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
+
+  const launch = async (with_ = {}) => {
+    await sdk.initialize({ ...config, ...with_ });
+    await h.settle();
+  };
+  const relaunch = async () => {
+    await sdk.dispose();
+    sdk = h.sdk();
+    h.requests.length = 0;
+    await launch();
+  };
+
+  it("the registration carries another store's referrer, and the installer's click still upgrades it, once", async () => {
+    await launch();
+    expect(installs()).toEqual([
+      expect.objectContaining({ install_referrer: ad, referrer_store: 'google_play', referrer_status: 'error' }),
+    ]);
+
+    await relaunch();
+    expect(claims()).toEqual([]);
+
+    answer = { google_play: play, samsung: samsungClick };
+    await relaunch();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: click, referrer_store: 'samsung', referrer_status: 'ok' })]);
+
+    await relaunch();
+    expect(claims()).toEqual([]);
+    expect(reads).toBe(3);
+  });
+
+  it('a store that never answers is read on five later launches', async () => {
+    await launch();
+    expect(installs()[0].install_referrer).toBe(ad);
+    for (let i = 0; i < 7; i++) {
+      await relaunch();
+      expect(claims()).toEqual([]);
+    }
+    expect(reads).toBe(6);
+  });
+
+  it('a referrer read after the registration left is sent, and the store is still asked again', async () => {
+    let release!: () => void;
+    held = new Promise<void>((resolve) => (release = resolve));
+    await launch({ installReferrerTimeoutMs: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('install_referrer');
+
+    release();
+    held = null;
+    await h.settle();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: ad, referrer_status: 'error' })]);
+
+    answer = { google_play: play, samsung: samsungClick };
+    await relaunch();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: click })]);
+  });
+});

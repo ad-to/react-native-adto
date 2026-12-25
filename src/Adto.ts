@@ -1554,7 +1554,7 @@ export class AdtoSdk {
         );
         if (!this.canSend(generation)) return { kind: 'settled' };
         // Signals still in flight when the POST left.
-        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
+        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation, true));
         if (outcome.lateClipboard)
           void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard', generation) : undefined));
         const pendingPaste = this.pendingPaste;
@@ -1859,13 +1859,17 @@ export class AdtoSdk {
     return this.lastInstallId ?? this.installState.current?.installId ?? this.sdkState.installId;
   }
 
-  /** A referrer read that finished after the registration; marked claimed
-   *  only once the server acknowledged it. */
-  private async claimReferrer(referrer: ReferrerResult, generation: number): Promise<void> {
+  /** A referrer read that finished after the registration, sent once its
+   *  status is final; marked claimed only once the server acknowledged it.
+   *  `missedRegistration` is for the answer the registration did not wait
+   *  for: its referrer goes now whatever the status, and a status that is not
+   *  final leaves the question open. */
+  private async claimReferrer(referrer: ReferrerResult, generation: number, missedRegistration = false): Promise<void> {
     if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     if (!installId || !this.config || this.installState.current?.referrerClaimed) return;
-    if (!(hasReferrer(referrer) || isDefinitiveStatus(referrer.status))) return;
+    const final = isDefinitiveStatus(referrer.status);
+    if (!final && !(missedRegistration && hasReferrer(referrer))) return;
     try {
       const body: Json = {
         claim_source: 'late_referrer',
@@ -1885,8 +1889,9 @@ export class AdtoSdk {
       if (referrer.instant != null) body.google_play_instant = referrer.instant;
       if (this.installState.current) body.attempt = this.installState.current.attempt;
       const verdict = await this.claim(installId, body);
-      // 200 or 404: the question is settled either way.
-      await this.installState.markReferrerClaimed(referrer.status);
+      // Acknowledged: a final answer, or an install the server no longer knows
+      // (404), settles the question.
+      if (final || !verdict) await this.installState.markReferrerClaimed(referrer.status);
       if (!verdict) this.log('Install claim: unknown install, referrer retries stopped');
     } catch (e) {
       this.log(`Late referrer claim failed, will retry next launch: ${String(e)}`);
@@ -1953,7 +1958,7 @@ export class AdtoSdk {
           native: (timeoutMs, stores) => native.installReferrers(timeoutMs, stores),
           now: this.deps.now,
         });
-        if (hasReferrer(read.result) || isDefinitiveStatus(read.result.status)) await this.claimReferrer(read.result, generation);
+        if (isDefinitiveStatus(read.result.status)) await this.claimReferrer(read.result, generation);
         else if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
       }
       if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {

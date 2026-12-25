@@ -428,11 +428,22 @@ describe('install referrers', () => {
             google_play: entry('google_play', { status: 'ok', referrer: play }),
             [oem]: entry(oem, { status, installer: true }),
           });
-          expect([oem, r.status, r.store, r.referrer]).toEqual([oem, status, oem, null]);
+          const organic = play === playOrganic;
+          expect([oem, r.status, r.store, r.referrer]).toEqual([oem, status, organic ? oem : 'google_play', organic ? null : play]);
           expect(isDefinitiveStatus(r.status)).toBe(false);
         }
       }
     }
+  });
+
+  it("another store's ad referrer is kept while the installer has not answered", () => {
+    const ad = 'utm_source=apps.facebook.com&utm_content=x';
+    const r = pickWinner({
+      google_play: entry('google_play', { status: 'ok', referrer: ad, installBeginTs: 1000 }),
+      samsung: entry('samsung', { status: 'error', installer: true }),
+    });
+    expect(r).toMatchObject({ referrer: ad, store: 'google_play', installBeginTs: 1000, status: 'error' });
+    expect(isDefinitiveStatus(r.status)).toBe(false);
   });
 
   it('a referrer that names the click settles it all the same', () => {

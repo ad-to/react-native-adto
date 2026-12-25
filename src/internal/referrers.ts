@@ -6,8 +6,9 @@
  * install-begin time wins (Branch `InstallReferrers.kt`), and Google Play wins
  * ties and unknown times. While the store that installed the app has not
  * answered (a transient status), only a referrer that names a click settles
- * the read: otherwise that store's status is the result, so a later launch
- * reads again.
+ * the read: otherwise the result carries that store's status, with another
+ * store's referrer if there is one, so the registration sends it and a later
+ * launch reads again.
  */
 
 /** Wire statuses of a read, as the native reader and the install row name them. */
@@ -129,10 +130,9 @@ const namesClick = (s: StoreReferrer): boolean => CLICK_TAG.test(s.referrer ?? '
 /** Pure winner selection over every store's read. */
 export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number): ReferrerResult {
   const entries = Object.values(all);
-  let candidates = entries.filter((s) => s.referrer != null && s.referrer.trim() !== '' && !isOrganicReferrer(s.referrer));
+  const candidates = entries.filter((s) => s.referrer != null && s.referrer.trim() !== '' && !isOrganicReferrer(s.referrer));
   // The store that installed the app, when it still owes its answer.
   const owed = entries.find((s) => s.installer && !isDefinitiveStatus(s.status));
-  if (owed && !candidates.some(namesClick)) candidates = [];
   const totalWait = waitMs ?? entries.reduce((m, s) => (s.waitMs > m ? s.waitMs : m), 0);
   const totalAttempts = entries.reduce((m, s) => m + s.attempts, 0);
   const order = ALL_STORES as readonly string[];
@@ -147,7 +147,8 @@ export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number):
       return order.indexOf(a.store) - order.indexOf(b.store);
     });
     const w = candidates[0];
-    return { ...w, status: ReferrerStatus.ok, referrer: w.referrer!.trim(), attempts: totalAttempts, waitMs: totalWait, all };
+    const status = !owed || namesClick(w) ? ReferrerStatus.ok : owed.status;
+    return { ...w, status, referrer: w.referrer!.trim(), attempts: totalAttempts, waitMs: totalWait, all };
   }
   // No referrer: the owed store's status describes the read, else Play's own.
   const primary = owed ?? all.google_play ?? entries[0];
