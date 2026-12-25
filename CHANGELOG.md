@@ -28,7 +28,8 @@ All notable changes to react-native-adto are documented here. The format follows
   the Swift and Kotlin code, so ship a new native build: a JavaScript-only (OTA) update on an
   older binary does not include it.
 - **An opt-out that could not be saved kept the queued events**, which the next launch sent.
-  `setEnabled(false)` now clears them even when it rejects because the choice could not be saved.
+  `setEnabled(false)` now clears them even when it rejects because the choice could not be saved,
+  and the next launch forgets the customer, so the same `identify` is sent again.
 - **Android: a store that was slow on the first launch was not asked again.** When the store that
   installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
   launches read again, at most five times.

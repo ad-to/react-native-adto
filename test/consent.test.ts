@@ -82,7 +82,7 @@ it('reports two failed writes of the no, clears the queue all the same and block
     expect(result).toMatchObject({ reason: { type: 'configuration' } });
   }
   await sdk.trackEvent('hidden');
-  expect(attempts).toEqual([state, state, queue]);
+  expect(attempts).toEqual([state, state, marker, queue]);
   expect(h.files.files.get(queue)).toBe('');
   expect(await sdk.isEnabled()).toBe(false);
   h.files.write = write;
@@ -107,6 +107,23 @@ it('does not send on the next start what waited under a no that could not be sav
   await sdk.flush();
   await h.settle();
   expect(h.events()).toEqual([]);
+});
+
+it('sends the same identify again after a no that could not be saved', async () => {
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'A' });
+  const write = h.files.write;
+  h.files.write = async (name, contents) => (name === state ? false : write(name, contents));
+  await expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
+  h.files.write = write;
+  await sdk.dispose();
+  sdk = h.sdk();
+  await sdk.initialize(config);
+  await sdk.identify({ customerId: 'A' });
+  await sdk.flush();
+  await h.settle();
+  expect(h.events()).toMatchObject([{ type: 'identify', customer_id: 'A' }]);
+  expect(h.files.files.has(marker)).toBe(false);
 });
 
 it('waits for a successful retry before clearing and for the clear before enabling', async () => {
