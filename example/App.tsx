@@ -98,7 +98,10 @@ export default function App() {
 
         <Section title="Events">
           <View style={styles.row}>
-            <Button label="identify" onPress={act('identified', () => Adto.identify({ customerId: 'example-user-1' }))} />
+            <Button
+              label="identify"
+              onPress={act('identified', () => Adto.identify({ customerId: 'example-user-1', signInMethod: 'guest' }))}
+            />
             <Button
               label="purchase"
               onPress={act('purchase sent', () =>

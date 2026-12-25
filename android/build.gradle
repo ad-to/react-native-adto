@@ -4,13 +4,13 @@ plugins {
 }
 
 group = 'app.adto.reactnative'
-version = '1.0.0'
+version = '1.2.0'
 
 android {
   namespace "app.adto.reactnative"
   defaultConfig {
     versionCode 1
-    versionName "1.0.0"
+    versionName "1.2.0"
     // What the Samsung and Xiaomi referrer readers look up by name, so an
     // app's R8 keeps it (copied from flutter_adto).
     consumerProguardFiles "consumer-rules.pro"

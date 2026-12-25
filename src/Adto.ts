@@ -58,6 +58,21 @@ export type AdtoStore = 'app_store' | 'play';
 export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
+/** A customer's gender. */
+export type AdtoGender = 'female' | 'male';
+/** How a customer signed up or signed in: `email` is email and password,
+ *  `guest` a guest or anonymous account. `unknown`, the default, is not sent. */
+export type AdtoSignInMethod = 'unknown' | 'email' | 'google' | 'apple' | 'facebook' | 'github' | 'phone' | 'guest' | 'other';
+const SIGN_IN_METHODS: readonly unknown[] = [
+  'email',
+  'google',
+  'apple',
+  'facebook',
+  'github',
+  'phone',
+  'guest',
+  'other',
+] satisfies AdtoSignInMethod[];
 
 /** Link fields for create and update. On update, '' clears a field and an
  *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
@@ -301,6 +316,17 @@ export class AdtoSdk {
   private launchedFromHistory = false;
   private parkedLinks: ParkedLink[] = [];
   private consentGeneration = 0;
+  /** The latest opt-out, until it has saved and cleared; it ends only after
+   *  every earlier one. It stays here rejected when it failed, so
+   *  `setEnabled(true)` cannot overtake it. */
+  private optOut: Promise<void> | null = null;
+  /** Links that arrived up to this one came before or during an opt-out. */
+  private discardReportsThrough = 0;
+  /** A foreground's second read of the saved state is under way. */
+  private rereading = false;
+  /** The app came to the foreground again meanwhile: one more read follows,
+   *  in case this one still fails. */
+  private rereadAgain = false;
   private lastScreen: string | null = null;
   private recovering = false;
 
@@ -363,6 +389,18 @@ export class AdtoSdk {
       await this.sdkState.load();
       // Until the app chooses with setEnabled, the config decides.
       this.sdkState.defaultEnabled = this.config.enabled;
+      // A saved opt-out: what a killed launch or an older SDK left goes,
+      // unread, before anything can load it to send. An unreadable choice
+      // may be one, or not: what is stored stays.
+      if (this.sdkState.unreadable) {
+        // Printed with debug logging off too: the app collects nothing.
+        // eslint-disable-next-line no-console
+        console.warn(
+          this.sdkState.corrupt
+            ? '[Adto] The saved consent choice is corrupt: nothing is sent until setEnabled is called again. Set the answer your consent manager holds with setEnabled at start-up.'
+            : '[Adto] The saved consent choice could not be read: nothing is sent until it can be, or until setEnabled is called again.',
+        );
+      } else if (this.sdkState.denied) await this.discardSaved();
       // Set before the links are read: the cold-start link must not be
       // refused as "not initialized".
       this.initialized = true;
@@ -658,13 +696,13 @@ export class AdtoSdk {
         true,
       ];
     }
-    const result = { arrival, processing: this.processLink(uri, inApp) };
+    const result = { arrival, processing: this.processLink(uri, inApp, arrival) };
     this.linkResults.set(key, result);
     while (this.linkResults.size > MAX_LINK_RESULTS) this.linkResults.delete(this.linkResults.keys().next().value as string);
     return [result, false];
   }
 
-  private async processLink(uri: ParsedUri, inApp: boolean): Promise<AdtoLinkClick> {
+  private async processLink(uri: ParsedUri, inApp: boolean, arrival: LinkArrival): Promise<AdtoLinkClick> {
     const originalUrl = uri.raw;
     const receivedAt = new Date(this.deps.now());
     const parsed = this.parseLink(uri);
@@ -681,17 +719,24 @@ export class AdtoSdk {
     const slug = parsed.slug;
     const bouncedClickId = validClickId(uri.queryParameters.adto_click);
 
-    // Collection off: the app gets the link as parsed; its click and
-    // open wait for setEnabled(true); nothing is resolved or sent.
+    // Collection off: the app gets the link as parsed; nothing is resolved
+    // or sent. Before the first consent answer its click and open wait for
+    // setEnabled(true); after an opt-out they are dropped.
+    const unresolved = () => makeLinkClick({ originalUrl, slug, username, inApp, receivedAt });
+    if (arrival.order <= this.discardReportsThrough) return unresolved();
     if (!this.sdkState.enabled) {
-      this.parkedLinks.push({ uri, username, slug, clickId: bouncedClickId, receivedAt, inApp, generation: this.consentGeneration });
-      while (this.parkedLinks.length > MAX_PARKED_LINKS) this.parkedLinks.shift();
-      this.log(`Collection off: link to ${slug} delivered, its report held`);
-      return makeLinkClick({ originalUrl, slug, username, inApp, receivedAt });
+      if (!this.sdkState.denied) {
+        this.parkedLinks.push({ uri, username, slug, clickId: bouncedClickId, receivedAt, inApp, generation: this.consentGeneration });
+        while (this.parkedLinks.length > MAX_PARKED_LINKS) this.parkedLinks.shift();
+        this.log(`Collection off: link to ${slug} delivered, its report held`);
+      }
+      return unresolved();
     }
 
     // A custom-domain link before the server named the account.
+    const stillWanted = this.stillCollecting();
     if (!username) username = (await this.accountUsername()) ?? '';
+    if (!stillWanted()) return unresolved();
     this.log(`Processing AdTo link: username=${username}, slug=${slug}`);
     this.reportLink(username, slug, uri, bouncedClickId, receivedAt, inApp);
 
@@ -717,8 +762,9 @@ export class AdtoSdk {
     const parked = this.parkedLinks;
     this.parkedLinks = [];
     for (const p of parked) {
-      if (p.generation !== this.consentGeneration) continue;
+      if (!this.canSend(p.generation)) return;
       const username = p.username || ((await this.accountUsername()) ?? '');
+      if (!this.canSend(p.generation)) return;
       this.reportLink(username, p.slug, p.uri, p.clickId, p.receivedAt, p.inApp);
     }
   }
@@ -843,13 +889,31 @@ export class AdtoSdk {
   private async api(
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
-    opts: { body?: Json; expect?: number; orStatus?: number; auth?: boolean; timeoutMs?: number; failure: string },
+    opts: {
+      body?: Json;
+      expect?: number;
+      orStatus?: number;
+      auth?: boolean;
+      timeoutMs?: number;
+      failure: string;
+      /** For a request of the SDK's own: whether to send it again after a
+       *  clock refusal. */
+      stillWanted?: () => boolean;
+    },
   ): Promise<unknown> {
     this.ensureInitialized();
     const raw = opts.body == null ? '' : JSON.stringify(opts.body);
     const auth = opts.auth ?? true;
     const headers = auth ? this.authHeaders(raw, opts.body != null) : opts.body != null ? { 'Content-Type': 'application/json' } : {};
-    const res = await this.send(method, path, opts.body == null ? null : raw, headers, opts.timeoutMs ?? HTTP_TIMEOUT_MS, opts.failure);
+    const res = await this.send(
+      method,
+      path,
+      opts.body == null ? null : raw,
+      headers,
+      opts.timeoutMs ?? HTTP_TIMEOUT_MS,
+      opts.failure,
+      opts.stillWanted,
+    );
     const text = res.text;
     if (res.status === (opts.expect ?? 200) || (opts.orStatus != null && res.status === opts.orStatus)) {
       if (!text) return null;
@@ -870,8 +934,10 @@ export class AdtoSdk {
   }
 
   /** A signed fire-and-forget POST; the status, or null on a network failure.
-   *  [stillWanted]: whether a send again after a clock refusal is still wanted. */
-  private async post(path: string, body: Json, stillWanted?: () => boolean): Promise<number | null> {
+   *  [stillWanted]: whether it is still wanted, asked before the send and
+   *  again before a send after a clock refusal. */
+  private async post(path: string, body: Json, stillWanted: () => boolean): Promise<number | null> {
+    if (!stillWanted()) return null;
     try {
       const raw = JSON.stringify(body);
       const res = await this.send('POST', path, raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, `POST ${path}`, stillWanted);
@@ -1026,11 +1092,14 @@ export class AdtoSdk {
 
   private async fetchSdkConfig(timeoutMs?: number): Promise<AdtoSdkConfig | null> {
     if (!this.sdkState.enabled) return null;
+    const stillWanted = this.stillCollecting();
     try {
       const pkg = (await guard(() => this.appInfo(), 3000))?.packageName;
+      if (!stillWanted()) return null;
       const json = await this.api('GET', `/api/v1/sdk-config${pkg ? `?package=${encodeURIComponent(pkg)}` : ''}`, {
         failure: 'Failed to read the app settings',
         timeoutMs: timeoutMs ?? HTTP_TIMEOUT_MS,
+        stillWanted,
       });
       const config = parseSdkConfig(json as Json);
       await this.sdkConfig.save(config, this.deps.now());
@@ -1152,6 +1221,7 @@ export class AdtoSdk {
   private async logMobileClick(slug: string, uri: ParsedUri, clickId: string | null, receivedAt: Date): Promise<void> {
     const config = this.config;
     if (!config || !this.sdkState.enabled) return;
+    const stillWanted = this.stillCollecting();
     try {
       const tier = collectsDeviceTier(config);
       const deviceId = tier ? await this.deviceIdForTelemetry() : null;
@@ -1178,18 +1248,24 @@ export class AdtoSdk {
       const linkParams: Record<string, string> = {};
       for (const [k, v] of Object.entries(uri.queryParameters)) if (k.startsWith('adto_')) linkParams[k] = v;
       if (Object.keys(linkParams).length) body.link_params = linkParams;
-      const status = await this.post('/api/v1/clicks', body, this.stillCollecting());
+      const status = await this.post('/api/v1/clicks', body, stillWanted);
       this.log(status === 200 ? `Mobile click logged: ${slug}` : `Failed to log mobile click: ${status ?? 'network'}`);
     } catch (e) {
       this.log(`Error logging mobile click: ${String(e)}`);
     }
   }
 
-  /** A report of the SDK's own, sent again after a clock refusal only while
-   *  collection is on and has not been turned off since. */
+  /** Whether work begun under consent [generation] may still send: collection
+   *  is on and was not turned off since. Asked after every await, right
+   *  before the send. */
+  private canSend(generation: number): boolean {
+    return this.sdkState.enabled && generation === this.consentGeneration;
+  }
+
+  /** [canSend] for work starting now. */
   private stillCollecting(): () => boolean {
     const generation = this.consentGeneration;
-    return () => this.sdkState.enabled && generation === this.consentGeneration;
+    return () => this.canSend(generation);
   }
 
   /** POST /api/v1/app-opens: a link opened the installed app. */
@@ -1245,9 +1321,16 @@ export class AdtoSdk {
    *  install is settled; a timed retry after a failure that may pass, or when
    *  another try's claim runs out. */
   private runInstallTry(): Promise<void> {
-    const attempt: Promise<void> = this.trackAppInstallOnce().then((run) => {
+    const generation = this.consentGeneration;
+    const attempt: Promise<void> = this.trackAppInstallOnce(generation).then((run) => {
       // Disposed, or a recovery started a newer try: that one owns the state.
-      if (this.installTracking === attempt) this.afterInstallTry(run);
+      if (this.installTracking !== attempt) return;
+      if (run.kind === 'settled' || this.canSend(generation)) return this.afterInstallTry(run);
+      // Consent went while this try ran: no retry of it follows. If it is
+      // back already, start afresh, now that this try's claim is released.
+      this.installTracking = null;
+      this.installRetryable = false;
+      if (this.sdkState.enabled) void this.trackAppInstallIfNeeded();
     });
     return attempt;
   }
@@ -1351,21 +1434,66 @@ export class AdtoSdk {
     try {
       this.appStateSubscription =
         this.env?.appState?.addEventListener('change', (state) => {
-          if (state === 'active') void this.retryInstall(true);
+          if (state !== 'active') return;
+          if (this.sdkState.unreadable) void this.rereadState();
+          else void this.retryInstall(true);
         }) ?? null;
     } catch {
-      // No AppState to listen to: no retries when the app comes back.
+      // No AppState to listen to: no retries or second read when the app comes back.
       this.appStateSubscription = null;
+    }
+  }
+
+  /** The app came to the foreground with its saved choice still unread (an
+   *  iOS launch before the first unlock, an I/O error): read it again, and if
+   *  it can be now, do what a start-up that read it does. */
+  private async rereadState(): Promise<void> {
+    if (this.rereading) {
+      this.rereadAgain = true;
+      return;
+    }
+    this.rereading = true;
+    try {
+      await this.initPromise;
+      const disposals = this.disposals;
+      const generation = this.consentGeneration;
+      let discard = null as Promise<void> | null;
+      // A saved denial is held like an opt-out from the moment it takes
+      // effect: a yes waits for this clearing, and is refused if it failed.
+      const read = await this.sdkState.reread(() => {
+        if (disposals === this.disposals) discard = this.optOut = this.discardSaved();
+      });
+      if (discard) {
+        await discard;
+        // Never over a newer opt-out's.
+        if (this.optOut === discard) this.optOut = null;
+        return;
+      }
+      // An opt-out made meanwhile does its own work.
+      if (!read || disposals !== this.disposals || generation !== this.consentGeneration) return;
+      await this.loadSdkConfig();
+      await this.startTelemetry();
+      await this.trackAppInstallIfNeeded();
+      await this.maybeLateClaim();
+    } catch (e) {
+      this.log(`Reading the saved state again failed: ${String(e)}`);
+    } finally {
+      this.rereading = false;
+      const again = this.rereadAgain;
+      this.rereadAgain = false;
+      // Nothing is read once the choice is known, or answered.
+      if (again && this.sdkState.unreadable) void this.rereadState();
     }
   }
 
   private stopWatchingForeground(): void {
     this.appStateSubscription?.remove();
     this.appStateSubscription = null;
+    this.rereadAgain = false;
   }
 
   /** One install registration try: how it ended, and why it failed. */
-  private async trackAppInstallOnce(): Promise<InstallRun> {
+  private async trackAppInstallOnce(generation: number): Promise<InstallRun> {
     try {
       // The package's first-install time validates the sentinel against a
       // restored backup.
@@ -1391,15 +1519,23 @@ export class AdtoSdk {
           break;
       }
       const state = decision.state;
+      // Consent went during those reads: nothing is read or sent for this try.
+      if (!this.canSend(generation)) {
+        await this.installState.markFailed('interrupted', new Date(this.deps.now()));
+        return { kind: 'failed', reason: 'interrupted', retryAfterMs: null };
+      }
       this.log(
         state.attempt === 1 ? 'First launch: registering the install' : `Retrying the install registration (attempt ${state.attempt})`,
       );
       try {
-        const outcome = await this.registerInstall(state, pkg, dates);
+        const outcome = await this.registerInstall(state, generation, pkg, dates);
         const response = outcome.response;
         this.emitInstall(response);
         this.lastInstallId = response.installId;
-        if (outcome.clipboard && response.matchSource === 'clipboard') void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
+        // The server has the install now, so its verdict is kept whatever
+        // consent says; nothing more is done for it after an opt-out.
+        if (this.canSend(generation) && outcome.clipboard && response.matchSource === 'clipboard')
+          void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
         void this.sdkState.setInstallId(response.installId);
         this.registeredThisProcess = true;
         // A non-definitive referrer is asked again on later launches.
@@ -1416,20 +1552,23 @@ export class AdtoSdk {
             ? `Install matched to ${response.username}/${response.slug} (${response.matchConfidence})`
             : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
         );
+        if (!this.canSend(generation)) return { kind: 'settled' };
         // Signals still in flight when the POST left.
-        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r));
-        if (outcome.lateClipboard) void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard') : undefined));
+        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
+        if (outcome.lateClipboard)
+          void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard', generation) : undefined));
         const pendingPaste = this.pendingPaste;
         if (pendingPaste) {
           this.pendingPaste = null;
-          void this.claimClipboard(pendingPaste, 'paste_control');
+          void this.claimClipboard(pendingPaste, 'paste_control', generation);
         }
         return { kind: 'settled' };
       } catch (e) {
         // Downgrade the claim to a retry marker: a later try, in this session
         // or a later launch, re-POSTs with the SAME install_attempt_id and
         // says why this one failed.
-        const reason = installFailureReason(e);
+        // Cut short by an opt-out, the try never finished.
+        const reason = this.canSend(generation) ? installFailureReason(e) : 'interrupted';
         await this.installState.markFailed(reason, new Date(this.deps.now()));
         this.log(`Failed to register the install (${reason}): ${String(e)}`);
         const retryAfter = e instanceof AdtoError ? e.details?.retry_after_ms : null;
@@ -1455,13 +1594,14 @@ export class AdtoSdk {
    * pasteboard is only read (iOS 16+ alert) when it holds a URL. A read that
    * outlives the POST (the alert answered late) comes back as [late].
    */
-  private async readClipboardAdtoUrl(): Promise<ClipboardRead> {
+  private async readClipboardAdtoUrl(generation: number): Promise<ClipboardRead> {
     const none = { read: null, late: null };
     const config = this.config;
     if (!config || (!this.isIOS && !this.isAndroid) || !this.readClipboard(config)) return none;
     try {
       const hasUrl = await withTimeout(native.pasteboardHasUrl(), AUX_TIMEOUT_MS);
-      if (!hasUrl) return none;
+      // An opt-out during the silent check: no read, so no alert.
+      if (!hasUrl || !this.canSend(generation)) return none;
       const pending = native.readPasteboardUrl();
       try {
         return { read: await this.acceptClipboardText(await withTimeout(pending, PASTEBOARD_TIMEOUT_MS)), late: null };
@@ -1487,6 +1627,7 @@ export class AdtoSdk {
 
   private async registerInstall(
     state: InstallState,
+    generation: number,
     pkg: { firstInstallTime: number | null; lastUpdateTime: number | null; installer: string | null } | null,
     dates: {
       executableCtime: number | null;
@@ -1529,7 +1670,7 @@ export class AdtoSdk {
     // retry in the same session sends what the first try read.
     const clipboardP: Promise<ClipboardRead> = state.recoveredFrom
       ? Promise.resolve({ read: null, late: null })
-      : (this.clipboardRead ??= this.readClipboardAdtoUrl());
+      : (this.clipboardRead ??= this.readClipboardAdtoUrl(generation));
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
     const asaP =
@@ -1651,7 +1792,7 @@ export class AdtoSdk {
       return b;
     };
 
-    const response = await this.postInstallWithRetry(buildBody);
+    const response = await this.postInstallWithRetry(buildBody, generation);
     return {
       response,
       referrer,
@@ -1663,14 +1804,17 @@ export class AdtoSdk {
 
   /** Two attempts with jittered backoff; Retry-After honoured up to 10 s.
    *  4xx other than 408/429 are not retried in this process. */
-  private async postInstallWithRetry(body: () => Json): Promise<AdtoAppInstallResponse> {
+  private async postInstallWithRetry(body: () => Json, generation: number): Promise<AdtoAppInstallResponse> {
     let last: unknown = null;
     for (let attempt = 1; attempt <= INSTALL_POST_ATTEMPTS; attempt++) {
+      // Asked after the reads and after each back-off.
+      if (!this.canSend(generation)) throw AdtoError.configuration('Collection was turned off during the install registration');
       try {
         const json = await this.api('POST', '/api/v1/app-installs', {
           body: body(),
           failure: 'Failed to log app install',
           timeoutMs: INSTALL_POST_TIMEOUT_MS,
+          stillWanted: () => this.canSend(generation),
         });
         return parseInstallResponse(json as Json);
       } catch (e) {
@@ -1699,6 +1843,7 @@ export class AdtoSdk {
         body,
         failure: 'Failed to claim install signal',
         timeoutMs: INSTALL_POST_TIMEOUT_MS,
+        stillWanted: this.stillCollecting(),
       });
       const verdict = parseInstallResponse(json as Json);
       this.log(`Install claim (${String(body.claim_source)}): ${verdict.claim} ${verdict.claimReason ?? ''}`);
@@ -1716,7 +1861,8 @@ export class AdtoSdk {
 
   /** A referrer read that finished after the registration; marked claimed
    *  only once the server acknowledged it. */
-  private async claimReferrer(referrer: ReferrerResult): Promise<void> {
+  private async claimReferrer(referrer: ReferrerResult, generation: number): Promise<void> {
+    if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     if (!installId || !this.config || this.installState.current?.referrerClaimed) return;
     if (!(hasReferrer(referrer) || isDefinitiveStatus(referrer.status))) return;
@@ -1750,7 +1896,8 @@ export class AdtoSdk {
   /** An AdTo URL from the pasteboard (alert answered late) or the paste
    *  control. An upgraded verdict clears the pasteboard, against the
    *  mark of the read that found it. */
-  private async claimClipboard(link: PastedLink, source: 'clipboard' | 'paste_control'): Promise<void> {
+  private async claimClipboard(link: PastedLink, source: 'clipboard' | 'paste_control', generation: number): Promise<void> {
+    if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     if (!installId) {
       this.pendingPaste = link;
@@ -1777,9 +1924,10 @@ export class AdtoSdk {
       this.log('Paste control: the link names no click, not sent');
       return;
     }
+    const generation = this.consentGeneration;
     void (async () => {
       const link = { url: url.trim(), mark: await this.pasteboard.remember() };
-      await this.claimClipboard(link, 'paste_control');
+      await this.claimClipboard(link, 'paste_control', generation);
     })();
   }
 
@@ -1789,6 +1937,7 @@ export class AdtoSdk {
   private async maybeLateClaim(): Promise<void> {
     const config = this.config;
     if (!config || this.registeredThisProcess || !this.sdkState.enabled) return;
+    const generation = this.consentGeneration;
     try {
       const state = this.installState.current;
       if (!state || state.status !== 'tracked') return;
@@ -1804,12 +1953,12 @@ export class AdtoSdk {
           native: (timeoutMs, stores) => native.installReferrers(timeoutMs, stores),
           now: this.deps.now,
         });
-        if (hasReferrer(read.result) || isDefinitiveStatus(read.result.status)) await this.claimReferrer(read.result);
-        else if (read.late) void read.late.then((r) => this.claimReferrer(r));
+        if (hasReferrer(read.result) || isDefinitiveStatus(read.result.status)) await this.claimReferrer(read.result, generation);
+        else if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
       }
       if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
         const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
-        if (token) {
+        if (token && this.canSend(generation)) {
           try {
             await this.claim(installId, { claim_source: 'late_referrer', asa_token: token });
             await this.installState.markAsaClaimed();
@@ -1877,17 +2026,18 @@ export class AdtoSdk {
    *  one sent; the day is remembered once the server took it. */
   private async sendDevicePing(): Promise<void> {
     if (!this.sdkState.enabled) return;
+    const stillWanted = this.stillCollecting();
     // The server's UTC day, which it keeps one row per device for.
     const today = new Date(this.serverClock.now()).toISOString().slice(0, 10);
     if (this.sdkState.pingDay === today) return;
     const deviceId = await this.deviceIdForTelemetry();
     if (!deviceId) return;
     const appVersion = (await guard(() => this.appInfo(), 3000))?.version ?? null;
-    const status = await this.post('/api/v1/device-ping', {
-      device_id: deviceId,
-      ...(appVersion ? { app_version: appVersion } : {}),
-      os: this.os,
-    });
+    const status = await this.post(
+      '/api/v1/device-ping',
+      { device_id: deviceId, ...(appVersion ? { app_version: appVersion } : {}), os: this.os },
+      stillWanted,
+    );
     // On the server's clock as this answer told it: the first answer of a
     // launch can be this one.
     if (status != null && status >= 200 && status < 300)
@@ -1897,9 +2047,15 @@ export class AdtoSdk {
   /** One batch to POST /api/v1/events. A 4xx other than 401/408/429 drops
    *  it (it can never succeed and must not wedge the queue). */
   private async postEventsBatch(batch: QueuedEvent[]): Promise<EventSendOutcome> {
+    const stillWanted = this.stillCollecting();
+    // An opt-out that began just before this batch was taken: a yes given
+    // while the install try runs would make it wanted again.
+    if (!stillWanted()) return 'retry';
     try {
       await this.installBeforeEvents();
       const deviceId = await this.deviceIdForTelemetry();
+      // Asked here, right before the send: nothing is awaited in between.
+      if (!stillWanted()) return 'retry';
       // The queue holds the phone's times; they go on the clock the batch is
       // signed on (nothing awaited in between), each by the gap known when it
       // was recorded, or the server would move them a second time.
@@ -1937,46 +2093,90 @@ export class AdtoSdk {
   }
 
   /** Queue an event with the customer, the device clock, the re-engagement
-   *  context and this process's session. While collection is off the
-   *  queue holds it on the device. */
-  private async enqueueEvent(event: Json): Promise<void> {
+   *  context and this process's session. Before the first consent answer the
+   *  queue holds it on the device; after an opt-out it is dropped. */
+  private async enqueueEvent(event: Json, deduplicateIdentify = false): Promise<void> {
     this.ensureInitialized();
+    if (this.sdkState.denied) return;
     const customerId = this.sdkState.customerId;
     const lastOpen = this.sdkState.lastOpen;
-    await this.eventQueue.enqueue({
-      ...event,
-      ...(customerId != null && event.customer_id == null ? { customer_id: customerId } : {}),
-      client_timestamp: new Date(this.deps.now()).toISOString(),
-      // The clock gap known now, so a send after the phone's clock changed
-      // moves this time by the gap it was taken with (never sent).
-      ...(this.serverClock.gapToRecordMs() != null ? { [EVENT_CLOCK_GAP_KEY]: this.serverClock.gapToRecordMs() } : {}),
-      ...(lastOpen
-        ? {
-            open_slug: lastOpen.slug,
-            ...(lastOpen.clickId ? { open_click_id: lastOpen.clickId } : {}),
-            open_at: lastOpen.openedAt.toISOString(),
-            ...(lastOpen.clockGapMs != null ? { [OPEN_CLOCK_GAP_KEY]: lastOpen.clockGapMs } : {}),
-          }
-        : {}),
-      session_id: this.sessionId,
-    });
+    await this.eventQueue.enqueue(
+      {
+        ...event,
+        ...(customerId != null && event.customer_id == null ? { customer_id: customerId } : {}),
+        client_timestamp: new Date(this.deps.now()).toISOString(),
+        // The clock gap known now, so a send after the phone's clock changed
+        // moves this time by the gap it was taken with (never sent).
+        ...(this.serverClock.gapToRecordMs() != null ? { [EVENT_CLOCK_GAP_KEY]: this.serverClock.gapToRecordMs() } : {}),
+        ...(lastOpen
+          ? {
+              open_slug: lastOpen.slug,
+              ...(lastOpen.clickId ? { open_click_id: lastOpen.clickId } : {}),
+              open_at: lastOpen.openedAt.toISOString(),
+              ...(lastOpen.clockGapMs != null ? { [OPEN_CLOCK_GAP_KEY]: lastOpen.clockGapMs } : {}),
+            }
+          : {}),
+        session_id: this.sessionId,
+      },
+      deduplicateIdentify,
+    );
   }
 
-  /** Name the user; later events carry the id until `logout()`. The first
-   *  identify of a new user on a fresh install is their signup lead. An
-   *  identify with the same fields as the last one is skipped. */
-  async identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void> {
+  /** Name the user; later events carry the id until `logout()` or an opt-out.
+   *  The first identify of a new user on a fresh install is their signup
+   *  lead. An identify with the same fields as the last one is skipped.
+   *  Ignored after `setEnabled(false)`. */
+  async identify(input: {
+    customerId: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    /** The customer's gender, sent to Meta with the customer's other details. */
+    gender?: AdtoGender;
+    /** How the customer signed up or signed in, for example
+     *  `signInMethod: 'google'`. Leave it out when the app does not know it,
+     *  as when it restores a session at launch. */
+    signInMethod?: AdtoSignInMethod;
+  }): Promise<void> {
     this.ensureInitialized();
-    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null]);
+    if (this.sdkState.denied) return;
+    const generation = this.consentGeneration;
+    // Without TypeScript a caller may pass anything else: it is not sent.
+    const gender = input.gender === 'female' || input.gender === 'male' ? input.gender : null;
+    // An unknown method is not sent, so it cannot replace one the server has.
+    const method = SIGN_IN_METHODS.includes(input.signInMethod) ? input.signInMethod : null;
+    if (method == null && input.signInMethod != null && input.signInMethod !== 'unknown') {
+      this.log(`identify: signInMethod is none of ${SIGN_IN_METHODS.join(', ')}; treated as unknown`);
+    }
+    // Gender and method join the key only when given, so a key stored before they existed still
+    // matches. With a method the gender keeps its place, so neither reads as the other.
+    const key = JSON.stringify([
+      input.customerId,
+      input.name ?? null,
+      input.email ?? null,
+      input.phone ?? null,
+      ...(gender == null && method == null ? [] : [gender]),
+      ...(method == null ? [] : [method]),
+    ]);
     if (key === this.sdkState.lastIdentify) return;
+    // Before the first consent answer no fingerprint is kept (a held event can
+    // expire unsent): a repeat is skipped while it is the latest one queued.
+    const pendingRepeat = !this.sdkState.enabled && this.sdkState.customerId === input.customerId;
     await this.sdkState.setCustomerId(input.customerId, this.sdkState.enabled ? key : null);
-    await this.enqueueEvent({
-      type: 'identify',
-      customer_id: input.customerId,
-      ...(input.name != null ? { name: input.name } : {}),
-      ...(input.email != null ? { email: input.email } : {}),
-      ...(input.phone != null ? { phone: input.phone } : {}),
-    });
+    // Opted out while the state was written.
+    if (generation !== this.consentGeneration) return;
+    await this.enqueueEvent(
+      {
+        type: 'identify',
+        customer_id: input.customerId,
+        ...(input.name != null ? { name: input.name } : {}),
+        ...(input.email != null ? { email: input.email } : {}),
+        ...(input.phone != null ? { phone: input.phone } : {}),
+        ...(gender != null ? { gender: gender === 'female' ? 'f' : 'm' } : {}),
+        ...(method != null ? { sign_in_method: method } : {}),
+      },
+      pendingRepeat,
+    );
   }
 
   /** A purchase, renewal, refund or cancel. With `transactionId` and
@@ -2016,7 +2216,11 @@ export class AdtoSdk {
     }
     if (screen.length > MAX_SCREEN_NAME_LENGTH) screen = sliceChars(screen, MAX_SCREEN_NAME_LENGTH);
     const kept = screenParams(params);
+    this.ensureInitialized();
+    if (this.sdkState.denied) return;
     const previous = this.lastScreen;
+    // Before the await, so an opt-out during it leaves nothing behind.
+    this.lastScreen = screen;
     await this.enqueueEvent({
       type: 'screen_view',
       event_name: screen,
@@ -2024,7 +2228,6 @@ export class AdtoSdk {
         ? { metadata: { ...(previous != null ? { previous_screen: previous } : {}), ...(kept ? { params: kept } : {}) } }
         : {}),
     });
-    this.lastScreen = screen;
   }
 
   /**
@@ -2046,32 +2249,107 @@ export class AdtoSdk {
   }
 
   /** Flush (which can wait for an install try, as `flush` does), then
-   *  forget the customer id. */
+   *  forget the customer id. While the saved consent choice cannot be read,
+   *  the logout is recorded and applied once it can. */
   async logout(): Promise<void> {
     this.ensureInitialized();
+    // Recorded for the start that can read the state.
+    if (this.sdkState.unreadable) return this.sdkState.logout();
+    if (this.sdkState.denied) return;
+    const generation = this.consentGeneration;
     await this.eventQueue.flush();
-    await this.sdkState.setCustomerId(null);
+    if (generation === this.consentGeneration) await this.sdkState.logout();
   }
 
   /**
-   * Collection consent, persisted. `false`: no request of the SDK's own and
-   * no pasteboard read; events wait on the device (up to seven days) and a
-   * link's click and open wait in memory. `true`: the held events, the
-   * install registration if it never ran, and the held link reports go out.
-   * The app's own calls (createLink, resolveLink, …) are not affected.
+   * Collection consent, persisted. It wins over `AdtoConfig.enabled` on every
+   * later launch. The app's own calls (createLink, resolveLink, …) are not
+   * affected either way.
+   *
+   * Before the first call, `enabled: false` in the config holds events
+   * (`identify` too) on the device for up to seven days, and up to ten link
+   * reports in memory. `true` sends them and registers the install if it
+   * never ran.
+   *
+   * `false` is an opt-out. Collection stops at once, and the choice is saved
+   * (tried twice). Then the queued events, the held link reports, the
+   * customer, the last link open and the previous screen are discarded.
+   * Until `true`, `identify`, `logout` and the track calls do nothing, a link
+   * reaches `onLinkClick` as parsed but is neither reported nor resolved, and
+   * the SDK starts and repeats no request of its own; one already sent can
+   * finish. `true` after that sends nothing from before or during the
+   * opt-out: call `identify` again to name the customer.
+   *
+   * A saved choice that cannot be read (a read error) is not taken for no
+   * choice. The SDK is off as after `false`, but what is stored is neither
+   * sent nor cleared. It reads again when the app next comes to the foreground,
+   * unless `setEnabled` has been called, and on the next launch. A file that
+   * is not valid JSON (a write cut short) gives the choice it still names. One
+   * that names none (an empty file), or is valid JSON of the wrong shape, is
+   * corrupt and stays off on every launch until `setEnabled` is called, so
+   * call it at start-up with the answer your consent manager holds. Meanwhile
+   * `logout` is recorded and applied once the state can be read.
+   *
+   * Either answer replaces an unreadable choice, and once it is saved, nothing
+   * stored before it is sent. `true` first clears the stored events: collection
+   * stays off and calls are ignored until the queue cleanup succeeds, so await
+   * it.
+   *
+   * @throws AdtoError of type `configuration` when the opt-out could not be
+   * saved, or was saved but the queued events could not be cleared.
+   * Collection stays off in this process, and `true` rejects too until a
+   * `false` succeeds. Also thrown by `true` over an unreadable choice when the
+   * stored events could not be cleared: collection stays off, and `true` can
+   * be called again.
+   *
+   * A rejected answer holds for this process only. When it was not saved, or
+   * the stored events could not be cleared before a yes, the previous choice
+   * and the queued events stay on the device, and the next launch reads that
+   * choice again: a saved yes collects and sends them. A saved opt-out whose
+   * clearing failed is finished by the next `initialize`, which rejects if it
+   * fails again.
    */
   async setEnabled(enabled: boolean): Promise<void> {
     this.ensureInitialized();
-    const was = this.sdkState.enabled;
-    await this.sdkState.setEnabled(enabled);
     if (!enabled) {
+      // All of this before any await: a call in the same turn is dropped, and
+      // a send about to go is not.
       this.consentGeneration++;
-      this.parkedLinks = [];
+      this.discardReportsThrough = this.linkArrivals;
       this.eventQueue.stop();
       this.stopInstallRetries();
+      this.sdkState.refuse();
+      // One opt-out at a time, its write, retry and clearing together: none is
+      // left to clear what a later yes lets in.
+      const earlier = this.optOut ?? Promise.resolve();
+      const optOut = (this.optOut = earlier.catch(() => {}).then(() => this.saveAndDiscard()));
+      await optOut;
+      if (this.optOut === optOut) this.optOut = null;
       return;
     }
-    if (was) return;
+    const generation = this.consentGeneration;
+    // Before any await: a foreground read under way may find a saved yes, and
+    // that must not stand in for the clearing this answer owes.
+    if (this.sdkState.unreadable) this.sdkState.answerUnread();
+    // Never ahead of an opt-out: it has to finish, and to succeed.
+    if (this.optOut) await this.optOut;
+    // A newer opt-out wins.
+    if (generation !== this.consentGeneration) return;
+    // A yes over an unreadable choice: the stored events are never sent. They
+    // go before the yes is saved, so no later start finds the two together,
+    // and until then the SDK stays off.
+    if (this.sdkState.unreadable) {
+      const cleared = await this.eventQueue.clear();
+      if (generation !== this.consentGeneration) return;
+      // Readable already: another yes cleared and answered meanwhile.
+      if (!cleared && this.sdkState.unreadable) {
+        throw AdtoError.configuration('The stored events could not be cleared. Collection is off; call setEnabled(true) again.');
+      }
+    }
+    const was = this.sdkState.enabled;
+    if (this.sdkState.denied) this.discardReportsThrough = this.linkArrivals;
+    await this.sdkState.setEnabled(true);
+    if (was || generation !== this.consentGeneration) return;
     this.eventQueue.start((batch) => this.postEventsBatch(batch));
     void this.eventQueue.flush();
     void this.loadSdkConfig();
@@ -2080,6 +2358,35 @@ export class AdtoSdk {
     if (this.config && collectsDeviceTier(this.config)) void this.sendDevicePing();
   }
 
+  /** The opt-out on disk, in order, never both at once: first the choice, so
+   *  a launch that dies before the rest still knows to discard it. */
+  private async saveAndDiscard(): Promise<void> {
+    try {
+      await this.sdkState.deny();
+    } catch {
+      throw AdtoError.configuration('The opt-out could not be saved. Collection is off; call setEnabled(false) again.');
+    }
+    this.parkedLinks = [];
+    this.lastScreen = null;
+    this.pendingPaste = null;
+    this.clipboardRead = null;
+    if (!(await this.eventQueue.clear())) {
+      throw AdtoError.configuration('The opt-out is saved, but the queued events could not be cleared. Call setEnabled(false) again.');
+    }
+  }
+
+  /** At start-up under a saved opt-out. Rejects when the disk cannot be
+   *  cleared, so nothing starts. */
+  private async discardSaved(): Promise<void> {
+    if (!(await this.eventQueue.clear())) throw AdtoError.configuration('The events an opt-out discards could not be cleared');
+    await this.sdkState.clearLeftover().catch(() => {
+      throw AdtoError.configuration('What an opt-out discards could not be cleared from the saved state');
+    });
+  }
+
+  /** Whether collection is on: the app's last `setEnabled` choice, else
+   *  `AdtoConfig.enabled`. False while the saved choice cannot be read and the
+   *  app has not called `setEnabled`. */
   async isEnabled(): Promise<boolean> {
     this.ensureInitialized();
     return this.sdkState.enabled;
@@ -2092,13 +2399,15 @@ export class AdtoSdk {
     this.ensureInitialized();
     if (this.currentInstall) return this.currentInstall;
     if (!this.sdkState.enabled) return null;
+    const stillWanted = this.stillCollecting();
     const deviceId = await this.deviceIdForTelemetry();
+    if (!stillWanted()) return null;
     const installId = this.trackedInstallId;
     const query = deviceId ? `device_id=${encodeURIComponent(deviceId)}` : installId ? `install_id=${encodeURIComponent(installId)}` : null;
     if (!query) return null;
     try {
       const verdict = parseInstallResponse(
-        (await this.api('GET', `/api/v1/attribution?${query}`, { failure: 'Failed to fetch attribution' })) as Json,
+        (await this.api('GET', `/api/v1/attribution?${query}`, { failure: 'Failed to fetch attribution', stillWanted })) as Json,
       );
       this.lastInstallId ??= verdict.installId;
       void this.sdkState.setInstallId(verdict.installId);

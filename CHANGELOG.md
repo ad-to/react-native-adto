@@ -4,19 +4,87 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [Unreleased]
 
 ### Fixed
 
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
-  that Samsung's library does not have, so it read `not_available` in every app.
+  that Samsung's library does not have. This concerns only apps that add the store's library. A
+  Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow
+  one does not hold the main thread.
 - **Android: release builds with R8 lost the Samsung and Xiaomi referrers.** Code shrinking (on
   by default in Expo SDK 58) removed the classes the SDK looks up by name in both store
-  libraries. The package now ships the keep rules; apps change nothing.
+  libraries. The package now ships the keep rules; apps change nothing. This concerns only apps
+  that add the store's library.
+- **Android: a referrer without AdTo's click could win over the one that has it.** When stores
+  answer differently, a referrer that names a click now wins; before, the later install time
+  alone decided.
+- **Android: a store that was slow on the first launch was not asked again.** When the store that
+  installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
+  launches read again, at most five times.
+
+## [1.2.0] - 2026-12-25
+
+**Ship a new native build with this update.** Part of the consent fix is in the Swift and Kotlin
+code. A JavaScript-only (OTA) update on an older binary does not include it.
+
+### Changed
+
+- **`setEnabled(false)` is now an opt-out: it discards instead of holding.** The queued events,
+  held link reports, customer, last link open and previous screen are discarded. Until
+  `setEnabled(true)`, `identify`, `logout` and the track calls do nothing, and links reach
+  `onLinkClick` as parsed but are neither reported nor resolved. Turning collection on again
+  sends nothing from before or during the opt-out, so call `identify` again. Before, the SDK kept
+  what was queued and recorded new events, and sent both later.
+- **Before the first consent answer, events are still held** (`enabled: false`). A yes sends
+  them. A no now discards them. An `identify` the same as the latest queued one is not queued
+  again.
+- **`setEnabled` can reject** with an `AdtoError` of type `configuration`, so handle the error.
+  `setEnabled(false)` rejects when the choice could not be saved or the queued events could not
+  be cleared. Collection stays off, and `setEnabled(true)` rejects until `setEnabled(false)`
+  succeeds. `setEnabled(true)` over a saved choice that cannot be read first clears the stored
+  events, and rejects if it cannot. Calls are ignored until the queue cleanup succeeds.
+- A `setEnabled` that rejects holds for the current run of the app only. If the answer was not
+  saved, or the stored events were not cleared before a yes, the next launch reads the previous
+  choice again: after a saved yes it collects and sends what is queued. Call `setEnabled` again
+  until it succeeds, and at every start-up.
+- Under a saved opt-out, `initialize` discards what an earlier launch or an older SDK left, and
+  rejects if it cannot.
+- **The npm listing names Firebase Dynamic Links.** The package's description and keywords on
+  npm and GitHub now say it is a Firebase Dynamic Links alternative.
+
+### Added
+
+- `identify()` takes an optional `gender` (`'female'` or `'male'`, type `AdtoGender`). Any other
+  value is not sent.
+- `identify()` takes an optional `signInMethod` (type `AdtoSignInMethod`): how the customer
+  signed up or signed in, one of `'email'`, `'google'`, `'apple'`, `'facebook'`, `'github'`,
+  `'phone'`, `'guest'` or `'other'`. The default, `'unknown'`, is not sent, and any other value
+  counts as unknown.
+- Neither is sent unless the app passes it, and updating the SDK alone sends no extra
+  `identify`.
+
+### Fixed
+
+- Nothing waiting on a read, a retry or a link lookup is sent after an opt-out: event batches,
+  clicks, opens, install retries, claims and clock-correction resends.
+- A saved consent choice that cannot be read is no longer taken for no choice. The SDK sends
+  nothing until it can read it, or until the app calls `setEnabled`. It reads again when the app
+  next comes to the foreground, and warns even with debug logging off. A `logout` made meanwhile
+  is applied once it can be read.
+- A saved state file cut short gives the choice it still names. One that names none, or is valid
+  JSON of the wrong shape, stays off until `setEnabled` is called, so call it at start-up with
+  your consent manager's answer. An app without a consent manager calls `setEnabled(true)`
+  when `isEnabled()` is false and nobody opted out.
+- Android: a state file is only ever replaced whole. When the rename fails, the write fails
+  instead of writing over the file.
+- The Android library's version matched an older release; it is now the package's.
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
   A newer click takes precedence even if it resolves first. `getInitialLink()` consumes only
   the click it returns, `handleUrl()` clicks are never replayed, and `dispose()` cancels pending delivery.
+  Route on the listener or on what `getInitialLink()` returns, not both: a listener that was
+  already subscribed receives the click and `getInitialLink()` returns it as well.
 - **A response whose body stalls no longer hangs the SDK.** The request timeout covers the body
   as well as the headers. With `expo/fetch`, the default from Expo SDK 56, a server or proxy that
   sent the headers and then nothing left `initialize`, `flush`, `logout` and `dispose` pending,
