@@ -4,10 +4,25 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [Unreleased]
+
+### Changed
+
+- `setEnabled(false)` is now an opt-out. It discards the queued events, held link reports, the customer, the last link open and the previous screen, and drops tracking and identity calls until `setEnabled(true)`. Before, it kept them and sent them later.
+- `setEnabled(false)` rejects with an `AdtoError` of type `configuration` when the choice could not be saved or the queued events could not be cleared. Collection stays off.
+- Under a saved opt-out, `initialize` discards what an earlier launch or an older SDK left, and rejects if it cannot.
+- Before the first consent answer, an `identify` the same as the latest queued one is not queued again.
+- `setEnabled(true)` over a saved choice that cannot be read clears the stored events before it saves the yes, and rejects with an `AdtoError` of type `configuration` if it cannot. Calls are ignored until the queue cleanup succeeds.
+- A `setEnabled` that rejects holds for the current run of the app only. If the answer could not be saved, or the stored events could not be cleared before a yes, the previous choice and the queued events stay on the device, and the next launch reads that choice again: a saved yes collects and sends them. Call `setEnabled` again until it succeeds, and at every start-up.
 
 ### Fixed
 
+- Nothing waiting on a read, a retry or a link lookup is sent after an opt-out: event batches, clicks, opens, install retries, claims and clock-correction resends.
+- If the saved choice can't be read, the SDK sends nothing until it can, or until the app calls `setEnabled` again. It reads again when the app next comes to the foreground (unless `setEnabled` has been called), and warns even with debug logging off. A `logout` made meanwhile is applied once it can be read.
+- A saved state file cut short gives the choice it still names. One that names none, or is valid JSON of the wrong shape, stays off until `setEnabled` is called, so call it at start-up with your consent manager's answer.
+- Read errors need a native rebuild. A JS-only (OTA) update on an older binary still reads them as no choice. On iOS the rebuild also reads a file cut inside a character, so its choice is kept.
+- Android: a state file is only ever replaced whole. When the rename fails, the write fails instead of writing over the file. This needs a native rebuild too.
+- The Android library's version matched an older release; it is now the package's.
 - **Late listeners can receive the launch link.** If no one is listening, the latest valid
   link that opened the app waits up to 60 seconds for the first `onLinkClick` listener.
   A newer click takes precedence even if it resolves first. `getInitialLink()` consumes only

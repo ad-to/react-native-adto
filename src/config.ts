@@ -68,7 +68,8 @@ export type AdtoConfig = {
   /** Whether collection is on before the app calls `setEnabled`
    *  (default true). Pass false to wait for consent: no request of the SDK's
    *  own and no pasteboard read until `setEnabled(true)`; events wait on the
-   *  device and the link that opened the app is reported on consent. */
+   *  device and the link that opened the app is reported on consent.
+   *  `setEnabled(false)` is an opt-out and discards what waited. */
   enabled?: boolean;
   /** A check, not a switch: `apiKey` alone decides which account (live or
    *  test) gets the data, and this changes nothing at runtime. The
