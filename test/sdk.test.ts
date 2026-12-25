@@ -1135,6 +1135,9 @@ describe('consent mode', () => {
 });
 
 describe('settings, diagnostics and identity', () => {
+  /** What a link made in the app names on the harness, an Android phone. */
+  const thisApp = { package_name: 'app.adto.harness', platform: 'android' };
+
   it('the first launch reads the app settings before registering', async () => {
     h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
     await sdk.initialize(config);
@@ -1163,6 +1166,17 @@ describe('settings, diagnostics and identity', () => {
     expect(report.warnings).toEqual([
       'The dashboard has package com.example.testapp, this build is app.adto.harness.',
       'Android App Links: go.acme.app is not declared in the manifest intent filter.',
+    ]);
+  });
+
+  it('Android: says where a link host App Links did not verify opens', async () => {
+    h.responses['/api/v1/sdk-config'] = { body: wire('sdk-config') };
+    h.native.getDomainVerification = async () => ({ 'go.acme.app': 'selected', 'acme.adto.app': 'none' });
+    await sdk.initialize(config);
+    const report = await sdk.diagnostics();
+    expect(report.warnings.filter((w) => w.startsWith('Android App Links'))).toEqual([
+      "Android App Links: go.acme.app is not verified. Its links open this app on this phone only because the user chose that in the phone's settings, unless opening supported links is turned off for the app.",
+      'Android App Links: acme.adto.app is not verified, so its links open the browser.',
     ]);
   });
 
@@ -1283,6 +1297,72 @@ describe('settings, diagnostics and identity', () => {
     expect((error as AdtoError).cause).toBe(offline);
   });
 
+  describe('a link made in the app belongs to that app', () => {
+    beforeEach(() => {
+      h.responses['/api/v1/links'] = { status: 201, body: wire('link') };
+      h.responses['/api/v1/referral-links'] = { status: 201, body: wire('link') };
+    });
+
+    for (const os of ['android', 'ios']) {
+      it(`createLink and createReferralLink name the app on ${os}`, async () => {
+        h.os = os;
+        await sdk.initialize(config);
+        const app = { package_name: 'app.adto.harness', platform: os };
+        await sdk.createLink({ slug: 'spring' });
+        // An app id of the caller's own goes beside them; the server takes it first.
+        await sdk.createLink({ slug: 'summer', appId: 'app_2' });
+        await sdk.createReferralLink({ customerId: 'alice', campaign: 'friends' });
+        expect(h.bodies('/api/v1/links')).toEqual([
+          { slug: 'spring', ...app },
+          { slug: 'summer', app_id: 'app_2', ...app },
+        ]);
+        expect(h.bodies('/api/v1/referral-links')).toEqual([{ customer_id: 'alice', campaign: 'friends', ...app }]);
+      });
+    }
+
+    it('an app name the server would refuse the link for is left out', async () => {
+      h.native.getAppInfo = async () => ({ packageName: 'a'.repeat(256) });
+      await sdk.initialize(config);
+      await sdk.createLink({ slug: 'spring' });
+      expect(h.bodies('/api/v1/links')).toEqual([{ slug: 'spring' }]);
+    });
+
+    it('the link goes as it was at the call, whatever the app changes afterwards', async () => {
+      await sdk.initialize(config);
+      const nested = { colour: 'red' };
+      const list: unknown[] = [nested];
+      const metadata: Record<string, unknown> = { campaign: 'spring', items: list };
+      const input = { slug: 'spring', campaign: 'c1', metadata };
+      const created = sdk.createLink(input);
+      input.slug = 'summer';
+      input.campaign = 'c2';
+      metadata.campaign = 'summer';
+      nested.colour = 'blue';
+      list.push('more');
+      const referral = { customerId: 'alice', campaign: 'friends' };
+      const referred = sdk.createReferralLink(referral);
+      referral.customerId = 'bob';
+      referral.campaign = 'others';
+      await Promise.all([created, referred]);
+      expect(h.bodies('/api/v1/links')).toEqual([
+        { slug: 'spring', campaign: 'c1', metadata: { campaign: 'spring', items: [{ colour: 'red' }] }, ...thisApp },
+      ]);
+      expect(h.bodies('/api/v1/referral-links')).toEqual([{ customer_id: 'alice', campaign: 'friends', ...thisApp }]);
+    });
+
+    it('metadata that JSON cannot carry fails the call as it was made', async () => {
+      const metadata: Record<string, unknown> = { since: BigInt(1) };
+      // Before initialize, that is what the app hears of first.
+      await expect(sdk.createLink({ slug: 'spring', metadata })).rejects.toMatchObject({ type: 'configuration' });
+      await sdk.initialize(config);
+      const created = sdk.createLink({ slug: 'spring', metadata });
+      // Too late: the call has read it.
+      delete metadata.since;
+      await expect(created).rejects.toThrow(TypeError);
+      expect(h.paths).not.toContain('POST /api/v1/links');
+    });
+  });
+
   describe('the URL without the app per platform', () => {
     beforeEach(() => {
       h.responses['/api/v1/links'] = { status: 201, body: wire('link') };
@@ -1300,6 +1380,7 @@ describe('settings, diagnostics and identity', () => {
         slug: 'spring',
         ios_redirect_url: 'https://example.com/ios',
         android_redirect_url: 'https://example.com/android',
+        ...thisApp,
       });
       await sdk.updateLink('spring', { androidRedirectUrl: '' });
       expect(h.bodies('/api/v1/links/spring')[0]).toEqual({ android_redirect_url: '' });
@@ -1324,7 +1405,7 @@ describe('settings, diagnostics and identity', () => {
     it('the deprecated redirectUrl still sends redirect_url', async () => {
       await sdk.initialize(config);
       await sdk.createLink({ slug: 'spring', redirectUrl: 'https://example.com/m' });
-      expect(h.bodies('/api/v1/links')[0]).toEqual({ slug: 'spring', redirect_url: 'https://example.com/m' });
+      expect(h.bodies('/api/v1/links')[0]).toEqual({ slug: 'spring', redirect_url: 'https://example.com/m', ...thisApp });
       await sdk.updateLink('spring', { redirectUrl: 'https://example.com/m', iosRedirectUrl: 'https://example.com/ios' });
       expect(h.bodies('/api/v1/links/spring')[0]).toEqual({
         ios_redirect_url: 'https://example.com/ios',
@@ -1375,7 +1456,7 @@ describe('settings, diagnostics and identity', () => {
     h.responses['/api/v1/referral-links'] = { body: wire('link') };
     await sdk.initialize(config);
     const link = await sdk.createReferralLink({ customerId: 'alice' });
-    expect(h.bodies('/api/v1/referral-links')[0]).toEqual({ customer_id: 'alice' });
+    expect(h.bodies('/api/v1/referral-links')[0]).toEqual({ customer_id: 'alice', ...thisApp });
     expect(link.slug).toBe('spring');
   });
 
@@ -1423,6 +1504,45 @@ describe('iOS', () => {
     expect(body.referrer_status).toBe('not_android');
     expect(cleared).toBe(1);
     void changeCount;
+  });
+
+  describe('a copied link on a replayed registration', () => {
+    const link = 'https://demo.adto.app/spring?adto_click=abc12345';
+    let cleared: number;
+
+    /** Launch with [link] copied, against a server that answers the install with [verdict]. */
+    const launch = async (verdict: Record<string, unknown>) => {
+      cleared = 0;
+      h.native.pasteboardHasUrl = async () => true;
+      h.native.readPasteboardUrl = async () => link;
+      h.native.pasteboardChangeCount = async () => 7;
+      h.native.clearPasteboard = async () => (cleared++, true);
+      h.answer = async (r) => {
+        if (r.path === '/api/v1/app-installs') return { body: JSON.stringify(verdict) };
+        if (!r.path.endsWith('/claim')) return undefined;
+        return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim: 'upgraded' }) };
+      };
+      await sdk.initialize(config);
+      await h.settle();
+      return h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
+    };
+    const organic = () => JSON.parse(wire('install-verdict-organic'));
+
+    it('is claimed, and cleared once credited: the server did not read it', async () => {
+      expect(await launch({ ...organic(), replayed: true })).toEqual([{ claim_source: 'clipboard', clipboard_url: link }]);
+      expect(cleared).toBe(1);
+    });
+
+    it('is not claimed when the server read it with the registration', async () => {
+      expect(await launch(organic())).toEqual([]);
+      expect(cleared).toBe(0);
+    });
+
+    it('is not claimed when the replayed verdict is already credited to it', async () => {
+      const matched = JSON.parse(wire('install-verdict-matched'));
+      expect(await launch({ ...matched, match_source: 'clipboard', replayed: true })).toEqual([]);
+      expect(cleared).toBe(1);
+    });
   });
 
   it('the text size in points, light mode, and Increase Contrast for high contrast', async () => {
@@ -2055,6 +2175,52 @@ describe('the store that installed the app has not answered', () => {
     await launch();
     expect(installs()[0].install_referrer).toBe(ad);
     expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+  });
+
+  /** The server has the install from a try whose answer was lost: it answers
+   *  that verdict again, without reading this request. */
+  const replayInstalls = () => {
+    const server = h.answer!;
+    h.answer = async (r) => {
+      if (r.path !== '/api/v1/app-installs') return server(r);
+      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-organic')), replayed: true }) };
+    };
+  };
+
+  it('a click read only after the first answer was lost is claimed at once, once', async () => {
+    const server = h.answer!;
+    h.answer = async (r) => {
+      if (r.path === '/api/v1/app-installs') throw new TypeError('Network request failed');
+      return server(r);
+    };
+    answer = { google_play: playFailed };
+    await launch();
+    expect(installs()[0]).not.toHaveProperty('install_referrer');
+
+    h.answer = server;
+    replayInstalls();
+    answer = { google_play: { status: 'ok', referrer: click } };
+    await relaunch();
+    expect(installs()).toEqual([expect.objectContaining({ install_referrer: click })]);
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: click, referrer_status: 'ok' })]);
+
+    expect(await claimsOver(2)).toEqual([]);
+  }, 20_000);
+
+  it('a claim for a replayed registration that fails on the network is sent by the next launch', async () => {
+    replayInstalls();
+    const replaying = h.answer!;
+    let offline = true;
+    h.answer = async (r) => {
+      if (offline && r.path.endsWith('/claim')) throw new TypeError('Network request failed');
+      return replaying(r);
+    };
+    answer = { google_play: { status: 'ok', referrer: click } };
+    await launch();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: click })]);
+
+    offline = false;
+    expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: click })]);
   });
 
   it('a sentinel written without referrer_sent counts as nothing sent', async () => {

@@ -83,7 +83,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 
 | Member | Signature | Notes |
 |---|---|---|
-| `createLink` | `createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink>` | Needs an SDK key with links:write. |
+| `createLink` | `createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink>` | Needs an SDK key with links:write. Sends the app's package name or bundle ID, so on an account with several apps the link belongs to the app that made it; `appId` wins. |
 | `updateLink` | `updateLink(slug: string, fields: AdtoLinkFields): Promise<AdtoLink>` | An omitted field keeps its value; `''` clears it. |
 | `getLinks` | `getLinks(options?: { limit?: number; cursor?: string }): Promise<AdtoLinkPage>` | One page, newest first. |
 | `getLink` | `getLink(slug: string): Promise<AdtoLink>` | |
@@ -93,7 +93,7 @@ Link URLs the SDK recognises: `https://{username}.{root}/{slug}`, `{baseHost}/r/
 | `getTempLink` | `getTempLink(slug: string): Promise<AdtoTempLink>` | |
 | `deleteTempLink` | `deleteTempLink(slug: string, options?: { permanently?: boolean }): Promise<void>` | |
 | `resolveLink` | `resolveLink(username: string, slug: string): Promise<AdtoLinkResolution>` | Public, unsigned. A paused or expired link rejects with `link_paused` / `link_expired`. |
-| `createReferralLink` | `createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink>` | The customer's referral link, created on first use. On the invited user's device, `install.link?.referrerCustomerId` (in `onAppInstalled` and `getAttributionData()`) names the customer; a reinstall (`install.isReinstall`) never records a referral. |
+| `createReferralLink` | `createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink>` | The customer's referral link, created on first use. Sends the app's package name or bundle ID, so on an account with several apps a new link belongs to the app that made it. On the invited user's device, `install.link?.referrerCustomerId` (in `onAppInstalled` and `getAttributionData()`) names the customer; a reinstall (`install.isReinstall`) never records a referral. |
 
 `AdtoLinkFields`: `target`, `metadata`, `iosDeepLinkPath`, `androidDeepLinkPath`, `iosRedirectUrl`, `androidRedirectUrl`, `redirectUrl` (deprecated), `fallbackUrl`, `ogTitle`, `ogDescription`, `ogImageUrl`, `label`, `campaign`, `adgroup`, `creative` (all optional). `iosRedirectUrl` and `androidRedirectUrl` are where an iPhone or iPad, and an Android phone, without the app go instead of the store; each platform uses its own. On create, an omitted platform URL leaves the link-level override unset. On update, omission keeps the saved value and `''` clears it. In both calls, the deprecated `redirectUrl` supplies a value for each omitted platform URL when sent.
 

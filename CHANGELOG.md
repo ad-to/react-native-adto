@@ -69,6 +69,15 @@ All notable changes to react-native-adto are documented here. The format follows
 - **Android: a store that was slow on the first launch was not asked again.** When the store that
   installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
   launches read again, at most five times.
+- **A tap could go unclaimed when the answer to the first registration was lost.** The server
+  answers a later try with its first verdict and does not read what came with that try. A store
+  referrer or a copied link that only the later try had is now claimed after it.
+- **On an account with several apps, `createLink` and `createReferralLink` made the link for the
+  oldest one.** Both now send `package_name` and `platform`, so a new link belongs to the app that
+  made it. `appId` still wins.
+- **`diagnostics()` said that a link host the user had chosen by hand opens the browser.** On
+  Android its links open the app, on that phone only, unless opening supported links is turned
+  off for the app, and the warning now says so.
 
 ## [1.2.0] - 2026-12-25
 

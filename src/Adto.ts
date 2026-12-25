@@ -1096,10 +1096,27 @@ export class AdtoSdk {
     return out;
   }
 
+  /** The app that makes a link: with it the server gives a new link to this
+   *  app. Without it, an account with several apps gets the link for its
+   *  oldest one. An `app_id` in the request wins. Empty when the app's name
+   *  can't be read in time. */
+  private async callerApp(): Promise<Json> {
+    const platform = this.isAndroid ? 'android' : this.isIOS ? 'ios' : null;
+    if (!platform) return {};
+    const name = (await guard(() => this.appInfo()))?.packageName;
+    // The server refuses the whole link for a longer one.
+    if (!name || name.length > 255) return {};
+    return { package_name: name, platform };
+  }
+
   /** Create a permanent link (needs an SDK key with links:write). */
   async createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink> {
+    this.ensureInitialized();
+    // Read into JSON now, before the wait for the app's name: the app may
+    // change its own objects right after the call.
+    const body = JSON.parse(JSON.stringify({ slug: input.slug, ...AdtoSdk.linkBody(input) })) as Json;
     const json = await this.api('POST', '/api/v1/links', {
-      body: { slug: input.slug, ...AdtoSdk.linkBody(input) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       failure: 'Failed to create link',
     });
@@ -1108,8 +1125,10 @@ export class AdtoSdk {
 
   /** The customer's referral link, created on first use. */
   async createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink> {
+    // Made before the wait for the app's name, as in createLink.
+    const body = { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) };
     const json = await this.api('POST', '/api/v1/referral-links', {
-      body: { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       orStatus: 200,
       failure: 'Failed to create the referral link',
@@ -1279,13 +1298,14 @@ export class AdtoSdk {
       if (states) {
         for (const host of server.linkHosts) {
           const state = states[host];
-          if (state !== 'verified') {
-            warnings.push(
-              state == null
-                ? `Android App Links: ${host} is not declared in the manifest intent filter.`
-                : `Android App Links: ${host} is ${state}, not verified, so links open the browser.`,
-            );
-          }
+          if (state === 'verified') continue;
+          const problem =
+            state == null
+              ? `${host} is not declared in the manifest intent filter.`
+              : state === 'selected'
+                ? `${host} is not verified. Its links open this app on this phone only because the user chose that in the phone's settings, unless opening supported links is turned off for the app.`
+                : `${host} is not verified, so its links open the browser.`;
+          warnings.push(`Android App Links: ${problem}`);
         }
       }
     }
@@ -1665,14 +1685,15 @@ export class AdtoSdk {
           void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
         void this.sdkState.setInstallId(response.installId);
         this.registeredThisProcess = true;
+        // A replayed verdict is the first try's: the server did not read
+        // this one's referrer, which may be the first to name the tap.
+        const referrerUnseen = response.replayed && hasReferrer(outcome.referrer);
         // A non-definitive referrer is asked again on later launches.
         await this.installState.markTracked(
           {
             installId: response.installId,
-            referrerClaimed: isDefinitiveStatus(outcome.referrer.status),
+            referrerClaimed: isDefinitiveStatus(outcome.referrer.status) && !referrerUnseen,
             referrerStatus: outcome.referrer.status,
-            // A replayed verdict is the first try's: the server did not read
-            // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
           },
           new Date(this.deps.now()),
@@ -1683,6 +1704,13 @@ export class AdtoSdk {
             : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
         );
         if (!this.canSend(generation)) return { kind: 'settled' };
+        // A store referrer or copied link that a replayed registration
+        // carried, and the server has not read, is claimed now. A referrer
+        // that is not final waits for the next launch, which asks the stores
+        // again.
+        if (referrerUnseen && isDefinitiveStatus(outcome.referrer.status)) void this.claimReferrer(outcome.referrer, generation);
+        if (outcome.clipboard && response.replayed && response.matchSource !== 'clipboard')
+          void this.claimClipboard(outcome.clipboard, 'clipboard', generation);
         // Signals still in flight when the POST left.
         if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
         if (outcome.lateClipboard)
