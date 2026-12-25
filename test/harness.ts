@@ -63,7 +63,7 @@ export class Harness {
         osBuild: 'AP4A',
         osVersion: '16',
         isPhysicalDevice: true,
-        locale: 'en_US',
+        locale: 'en-US',
       }),
       getConnectivityType: async () => 'wifi',
       getCarrierInfo: async () => null,

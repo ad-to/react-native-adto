@@ -17,6 +17,13 @@ const definition = (name: string) => {
 const kotlin = readFileSync(join(__dirname, '..', 'android/src/main/java/app/adto/reactnative/AdtoModule.kt'), 'utf8');
 
 describe('the Android module', () => {
+  // Locale.getDefault() is the process's locale, which an app can set to
+  // anything; the configuration holds the language the person chose.
+  it("reports the language of the app's configuration", () => {
+    expect(kotlin).toContain('(appContext.currentActivity ?: context).resources.configuration.locales[0]?.toLanguageTag()');
+    expect(kotlin).not.toContain('Locale.getDefault()');
+  });
+
   // A write over the file itself can be cut short, and a cut or empty state
   // file loses the consent choice in it. A rename that fails fails the write.
   it('replaces a state file by renaming only', () => {
@@ -29,6 +36,13 @@ describe('the Android module', () => {
 });
 
 describe('the iOS module', () => {
+  // Locale.current is the language the app resolved to: English for an Arabic
+  // phone in an app without Arabic. The browser sends the phone's first one.
+  it("reports the phone's first language", () => {
+    expect(swift).toContain('"locale": Locale.preferredLanguages.first ?? ""');
+    expect(swift).not.toContain('Locale.current');
+  });
+
   // A strict decode throws for a write that ended inside a multibyte
   // character, which hides the choice the file still shows.
   it('decodes a state file leniently', () => {
