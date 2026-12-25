@@ -4,7 +4,10 @@
  * among stores that returned a non-empty, non-organic referrer, one that
  * names a click (`adto_click`) beats one that does not; then the latest
  * install-begin time wins (Branch `InstallReferrers.kt`), and Google Play wins
- * ties and unknown times.
+ * ties and unknown times. While the store that installed the app has not
+ * answered (a transient status), only a referrer that names a click settles
+ * the read: otherwise that store's status is the result, so a later launch
+ * reads again.
  */
 
 /** Wire statuses of a read, as the native reader and the install row name them. */
@@ -52,6 +55,8 @@ export type StoreReferrer = {
   attempts: number;
   waitMs: number;
   error: string | null;
+  /** Whether this store installed the app. */
+  installer: boolean;
 };
 
 const str = (v: unknown): string | null => {
@@ -78,6 +83,7 @@ export function storeReferrerFrom(store: string, m: Record<string, unknown>): St
     attempts: typeof m.attempts === 'number' ? Math.trunc(m.attempts) : 0,
     waitMs: typeof m.waitMs === 'number' ? Math.trunc(m.waitMs) : 0,
     error: str(m.error),
+    installer: bool(m.installer) ?? false,
   };
 }
 
@@ -123,7 +129,10 @@ const namesClick = (s: StoreReferrer): boolean => CLICK_TAG.test(s.referrer ?? '
 /** Pure winner selection over every store's read. */
 export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number): ReferrerResult {
   const entries = Object.values(all);
-  const candidates = entries.filter((s) => s.referrer != null && s.referrer.trim() !== '' && !isOrganicReferrer(s.referrer));
+  let candidates = entries.filter((s) => s.referrer != null && s.referrer.trim() !== '' && !isOrganicReferrer(s.referrer));
+  // The store that installed the app, when it still owes its answer.
+  const owed = entries.find((s) => s.installer && !isDefinitiveStatus(s.status));
+  if (owed && !candidates.some(namesClick)) candidates = [];
   const totalWait = waitMs ?? entries.reduce((m, s) => (s.waitMs > m ? s.waitMs : m), 0);
   const totalAttempts = entries.reduce((m, s) => m + s.attempts, 0);
   const order = ALL_STORES as readonly string[];
@@ -140,8 +149,8 @@ export function pickWinner(all: Record<string, StoreReferrer>, waitMs?: number):
     const w = candidates[0];
     return { ...w, status: ReferrerStatus.ok, referrer: w.referrer!.trim(), attempts: totalAttempts, waitMs: totalWait, all };
   }
-  // No referrer anywhere: Play's own status describes the read.
-  const primary = all.google_play ?? entries[0];
+  // No referrer: the owed store's status describes the read, else Play's own.
+  const primary = owed ?? all.google_play ?? entries[0];
   if (!primary) return noReferrer(ReferrerStatus.notAvailable, totalWait);
   // An ok read with no usable referrer is an organic install.
   const status = primary.status === ReferrerStatus.ok ? ReferrerStatus.organic : primary.status;
