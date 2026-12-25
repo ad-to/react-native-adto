@@ -23,6 +23,14 @@ const MAX_EVENT_BYTES = 32 * 1024;
 /** How long an undelivered event is kept. */
 export const EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
+const sameIdentity = (a: QueuedEvent, b: QueuedEvent) =>
+  a.customer_id === b.customer_id &&
+  a.name === b.name &&
+  a.email === b.email &&
+  a.phone === b.phone &&
+  a.gender === b.gender &&
+  a.sign_in_method === b.sign_in_method;
+
 /**
  * The durable post-install event queue, the same as every AdTo SDK's:
  * JSON lines in the backup-excluded directory, flushed at 20 events or every
@@ -37,6 +45,11 @@ export class EventQueue {
   private timer: ReturnType<typeof setInterval> | null = null;
   private sender: EventBatchSender | null = null;
   private sending = false;
+  /** Bumped by [clear]: a load, an enqueue or a send that began before it
+   *  brings nothing back and removes nothing. */
+  private epoch = 0;
+  /** The last write queued; it never rejects. */
+  private writes: Promise<unknown> = Promise.resolve();
   droppedEvents = 0;
   droppedBatches = 0;
 
@@ -51,8 +64,7 @@ export class EventQueue {
     this.timer ??= setInterval(() => void this.flush(), FLUSH_INTERVAL_MS);
   }
 
-  /** Stop sending; queued events (and new ones) stay on disk. Also
-   *  what `setEnabled(false)` does. */
+  /** Stop sending; queued events (and new ones) stay on disk. */
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
@@ -63,14 +75,25 @@ export class EventQueue {
     return this.queue.length;
   }
 
+  /** Forget every queued event, in memory and on disk, and leave what an
+   *  earlier launch wrote unread: what an opt-out does. False when the file
+   *  could not be written. */
+  clear(): Promise<boolean> {
+    this.epoch++;
+    this.queue = [];
+    this.loading = Promise.resolve();
+    return this.persist();
+  }
+
   private ensureLoaded(): Promise<void> {
     return (this.loading ??= this.load());
   }
 
   private async load(): Promise<void> {
+    const epoch = this.epoch;
     try {
       const raw = await this.files.read(FILE);
-      if (!raw) return;
+      if (!raw || epoch !== this.epoch) return;
       const persisted: QueuedEvent[] = [];
       for (const line of raw.split('\n')) {
         if (!line.trim()) continue;
@@ -87,14 +110,24 @@ export class EventQueue {
     }
   }
 
-  /** Queue one event; an oversized one is dropped (counted). Flushes at the threshold. */
-  async enqueue(input: QueuedEvent): Promise<void> {
+  /** Queue one event; an oversized one is dropped (counted). Flushes at the
+   *  threshold. With [deduplicateIdentify], an identify with the same fields
+   *  as the latest one queued is not queued again: before the first consent
+   *  answer the queue is the only record of what was identified. */
+  async enqueue(input: QueuedEvent, deduplicateIdentify = false): Promise<void> {
     const event: QueuedEvent = { ...input, client_event_id: input.client_event_id ?? uuidV4() };
     if (utf8(JSON.stringify(event)).length > MAX_EVENT_BYTES) {
       this.droppedEvents++;
       return;
     }
+    const epoch = this.epoch;
     await this.ensureLoaded();
+    if (epoch !== this.epoch) return;
+    if (deduplicateIdentify) {
+      // Compared and appended in one turn, once the saved queue is in.
+      const last = [...this.queue].reverse().find((e) => e.type === 'identify');
+      if (last && sameIdentity(last, event)) return;
+    }
     this.queue.push(event);
     while (this.queue.length > MAX_QUEUE) {
       this.queue.shift();
@@ -110,12 +143,15 @@ export class EventQueue {
     if (!sender || this.sending) return;
     // Taken before any await: two calls in one turn must not both send.
     this.sending = true;
+    const epoch = this.epoch;
     try {
       await this.ensureLoaded();
       await this.dropExpired();
+      if (epoch !== this.epoch) return;
       const batch = this.queue.slice(0, MAX_BATCH);
       if (batch.length === 0) return;
       const outcome = await sender(batch);
+      if (epoch !== this.epoch) return;
       if (outcome === 'sent' || outcome === 'drop') {
         if (outcome === 'drop') this.droppedBatches++;
         // By identity: the cap may have dropped some of the batch from the
@@ -145,11 +181,18 @@ export class EventQueue {
     }
   }
 
-  private async persist(): Promise<void> {
-    try {
-      await this.files.write(FILE, this.queue.map((e) => JSON.stringify(e)).join('\n') + (this.queue.length ? '\n' : ''));
-    } catch {
-      // Best effort: the in-memory queue still flushes.
-    }
+  /** Writes run one at a time, each with the queue as it is then, so a slow
+   *  one cannot put back what [clear] removed. False when it failed. */
+  private persist(): Promise<boolean> {
+    const written = this.writes.then(async () => {
+      try {
+        return await this.files.write(FILE, this.queue.map((e) => JSON.stringify(e)).join('\n') + (this.queue.length ? '\n' : ''));
+      } catch {
+        // Best effort: the in-memory queue still flushes.
+        return false;
+      }
+    });
+    this.writes = written;
+    return written;
   }
 }
