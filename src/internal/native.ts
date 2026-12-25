@@ -5,7 +5,8 @@
  * framework-free files shared as source with the Flutter SDK.
  * Every call here degrades to null/false on failure, a missing
  * method, or a missing module (Expo Go, web, tests): enrichment must never
- * break install tracking.
+ * break install tracking. Except `readState`, which rejects on a read error:
+ * a saved opt-out that cannot be read is not the same as none.
  */
 export type NativeAdto = {
   getDeviceId(persist: boolean): Promise<string | null>;
@@ -169,7 +170,8 @@ export const native = {
   appInfo: () => call('getAppInfo', null),
   deviceInfo: () => call('getDeviceInfo', null),
   connectivityType: async () => clean(await call('getConnectivityType', null)),
-  readState: (name: string) => call('readState', null, name),
+  /** Null when there is no such file (or no module); rejects when it cannot be read. */
+  readState: async (name: string) => (await module()?.readState?.(name)) ?? null,
   writeState: (name: string, contents: string) => call('writeState', false, name, contents),
   deleteState: (name: string) => call('deleteState', false, name),
   randomUUID: (): string | null => {

@@ -933,7 +933,7 @@ describe('consent mode', () => {
     expect(h.events().map((e) => e.event_name)).toContain('opened_cart');
   });
 
-  it('a revoke drops the held link report, keeps the held events', async () => {
+  it('a revoke drops the held link report and the held events', async () => {
     h.initialLink = 'https://demo.adto.app/spring';
     await sdk.initialize(waiting);
     await sdk.trackEvent('before_revoke');
@@ -943,7 +943,7 @@ describe('consent mode', () => {
     await h.settle(40);
     expect(h.paths).not.toContain('POST /api/v1/clicks');
     expect(h.paths).not.toContain('POST /api/v1/app-opens');
-    expect(h.paths).toContain('POST /api/v1/events');
+    expect(h.paths).not.toContain('POST /api/v1/events');
   });
 
   it('the stored choice wins over the config on later launches', async () => {

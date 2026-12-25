@@ -4,13 +4,13 @@ plugins {
 }
 
 group = 'app.adto.reactnative'
-version = '1.0.0'
+version = '1.1.0'
 
 android {
   namespace "app.adto.reactnative"
   defaultConfig {
     versionCode 1
-    versionName "1.0.0"
+    versionName "1.1.0"
   }
   lintOptions {
     abortOnError false
