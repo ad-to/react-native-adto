@@ -58,6 +58,8 @@ export type AdtoStore = 'app_store' | 'play';
 export type AdtoPurchaseType = 'one_time' | 'subscription';
 /** What happened to the transaction: a refund subtracts, a cancel counts nothing. */
 export type AdtoTransactionType = 'purchase' | 'refund' | 'cancel';
+/** A customer's gender. */
+export type AdtoGender = 'female' | 'male';
 
 /** Link fields for create and update. On update, '' clears a field and an
  *  omitted field keeps its value. If `redirectUrl` is sent, it supplies the
@@ -2108,11 +2110,27 @@ export class AdtoSdk {
    *  The first identify of a new user on a fresh install is their signup
    *  lead. An identify with the same fields as the last one is skipped.
    *  Ignored after `setEnabled(false)`. */
-  async identify(input: { customerId: string; name?: string; email?: string; phone?: string }): Promise<void> {
+  async identify(input: {
+    customerId: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    /** The customer's gender, sent to Meta with the customer's other details. */
+    gender?: AdtoGender;
+  }): Promise<void> {
     this.ensureInitialized();
     if (this.sdkState.denied) return;
     const generation = this.consentGeneration;
-    const key = JSON.stringify([input.customerId, input.name ?? null, input.email ?? null, input.phone ?? null]);
+    // Without TypeScript a caller may pass anything else: it is not sent.
+    const gender = input.gender === 'female' || input.gender === 'male' ? input.gender : null;
+    // Gender joins the key only when given, so a key stored before gender existed still matches.
+    const key = JSON.stringify([
+      input.customerId,
+      input.name ?? null,
+      input.email ?? null,
+      input.phone ?? null,
+      ...(gender == null ? [] : [gender]),
+    ]);
     if (key === this.sdkState.lastIdentify) return;
     // Before the first consent answer no fingerprint is kept (a held event can
     // expire unsent): a repeat is skipped while it is the latest one queued.
@@ -2127,6 +2145,7 @@ export class AdtoSdk {
         ...(input.name != null ? { name: input.name } : {}),
         ...(input.email != null ? { email: input.email } : {}),
         ...(input.phone != null ? { phone: input.phone } : {}),
+        ...(gender != null ? { gender: gender === 'female' ? 'f' : 'm' } : {}),
       },
       pendingRepeat,
     );

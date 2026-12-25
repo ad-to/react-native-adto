@@ -203,6 +203,21 @@ it('deduplicates only the latest pending identity and stamps A after switching f
   expect(h.events()[3].event_name).toBe('cart');
 });
 
+it('a gender changed before the first consent answer is queued and sent, a repeated one is skipped', async () => {
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'A', gender: 'female' });
+  await sdk.identify({ customerId: 'A', gender: 'male' });
+  await sdk.identify({ customerId: 'A', gender: 'male' });
+  await sdk.dispose();
+  sdk = h.sdk();
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'A', gender: 'male' });
+  await sdk.identify({ customerId: 'A', gender: 'female' });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events().map((e) => e.gender)).toEqual(['f', 'm', 'f']);
+});
+
 it('checks the saved queue after a restart, including changes of contact details and logout', async () => {
   const identity = { customerId: 'A', name: 'first' };
   await sdk.initialize(waiting);

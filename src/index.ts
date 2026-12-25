@@ -5,6 +5,7 @@ export { Adto, AdtoSdk } from './Adto';
 export type {
   AdtoConversion,
   AdtoDependencies,
+  AdtoGender,
   AdtoLinkFields,
   AdtoPurchaseType,
   AdtoStore,

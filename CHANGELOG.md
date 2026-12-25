@@ -15,6 +15,10 @@ All notable changes to react-native-adto are documented here. The format follows
 - `setEnabled(true)` over a saved choice that cannot be read clears the stored events before it saves the yes, and rejects with an `AdtoError` of type `configuration` if it cannot. Calls are ignored until the queue cleanup succeeds.
 - A `setEnabled` that rejects holds for the current run of the app only. If the answer could not be saved, or the stored events could not be cleared before a yes, the previous choice and the queued events stay on the device, and the next launch reads that choice again: a saved yes collects and sends them. Call `setEnabled` again until it succeeds, and at every start-up.
 
+### Added
+
+- `identify()` takes an optional `gender` (`'female'` or `'male'`).
+
 ### Fixed
 
 - Nothing waiting on a read, a retry or a link lookup is sent after an opt-out: event batches, clicks, opens, install retries, claims and clock-correction resends.

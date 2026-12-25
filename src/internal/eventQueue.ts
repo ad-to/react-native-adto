@@ -24,7 +24,7 @@ const MAX_EVENT_BYTES = 32 * 1024;
 export const EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const sameIdentity = (a: QueuedEvent, b: QueuedEvent) =>
-  a.customer_id === b.customer_id && a.name === b.name && a.email === b.email && a.phone === b.phone;
+  a.customer_id === b.customer_id && a.name === b.name && a.email === b.email && a.phone === b.phone && a.gender === b.gender;
 
 /**
  * The durable post-install event queue, the same as every AdTo SDK's:
