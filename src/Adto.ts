@@ -2048,6 +2048,9 @@ export class AdtoSdk {
    *  it (it can never succeed and must not wedge the queue). */
   private async postEventsBatch(batch: QueuedEvent[]): Promise<EventSendOutcome> {
     const stillWanted = this.stillCollecting();
+    // An opt-out that began just before this batch was taken: a yes given
+    // while the install try runs would make it wanted again.
+    if (!stillWanted()) return 'retry';
     try {
       await this.installBeforeEvents();
       const deviceId = await this.deviceIdForTelemetry();

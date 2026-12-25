@@ -55,7 +55,8 @@ code. A JavaScript-only (OTA) update on an older binary does not include it.
   is applied once it can be read.
 - A saved state file cut short gives the choice it still names. One that names none, or is valid
   JSON of the wrong shape, stays off until `setEnabled` is called, so call it at start-up with
-  your consent manager's answer.
+  your consent manager's answer. An app without a consent manager calls `setEnabled(true)`
+  when `isEnabled()` is false and nobody opted out.
 - Android: a state file is only ever replaced whole. When the rename fails, the write fails
   instead of writing over the file.
 - The Android library's version matched an older release; it is now the package's.
