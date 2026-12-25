@@ -14,17 +14,26 @@
 #
 #   tool/sync_shared.sh            copy from ../adto and ../flutter_adto
 #   tool/sync_shared.sh --check    exit 1 when anything differs
+#   tool/sync_shared.sh --check --flutter-only
+#                                  the same without the server repo, which is
+#                                  private: the wire fixtures are compared with
+#                                  flutter_adto's copy of them
 #   ADTO_REPO=… FLUTTER_ADTO_REPO=… tool/sync_shared.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 server="${ADTO_REPO:-$here/../adto}"
 flutter="${FLUTTER_ADTO_REPO:-$here/../flutter_adto}"
-[ -d "$server/apps/worker/test/fixtures/wire" ] || { echo "server repo not found at $server (set ADTO_REPO)" >&2; exit 2; }
+case "$*" in
+  "" | --check) wire="$server/apps/worker/test/fixtures/wire" ;;
+  "--check --flutter-only") wire="$flutter/test/fixtures/wire" ;;
+  *) echo "usage: tool/sync_shared.sh [--check [--flutter-only]]" >&2; exit 2 ;;
+esac
 [ -d "$flutter/android/src/main/kotlin/app/adto/core" ] || { echo "flutter_adto not found at $flutter (set FLUTTER_ADTO_REPO)" >&2; exit 2; }
+[ -d "$wire" ] || { echo "wire fixtures not found at $wire (set ADTO_REPO)" >&2; exit 2; }
 
 swift_files="AdtoDevice.swift AdtoKeychain.swift AdtoInstallDates.swift AdtoPasteTargetView.swift"
 pairs=(
-  "$server/apps/worker/test/fixtures/wire|test/fixtures/wire|*.json"
+  "$wire|test/fixtures/wire|*.json"
   "$flutter/test/fixtures|test/fixtures|url-cases.json"
   "$flutter/test/behaviour|test/behaviour|behaviour-cases.json"
   "$flutter/test/behaviour|test/behaviour|README.md"

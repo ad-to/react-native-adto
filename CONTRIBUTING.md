@@ -24,7 +24,8 @@ than this repository; this file says where.
 npm ci
 npm test
 npm run typecheck
-npm run sync:check        # needs ../adto and ../flutter_adto checked out next to this repo
+npm run sync:check        # needs ../adto and ../flutter_adto checked out next to this repo; without
+                          # access to the server repo: npm run sync:check -- --flutter-only
 npm run llms -- --check
 cd example && npx expo prebuild && npx expo run:android   # or run:ios; a device or emulator
 ```

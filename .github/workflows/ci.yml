@@ -41,43 +41,48 @@ jobs:
     name: Shared fixtures and native files match the originals
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # The originals live in ad-to/adto and ad-to/flutter_adto. While those
-    # repositories are private, reading them needs ADTO_REPOS_TOKEN.
+    # flutter_adto is public, so its files are always compared. The server
+    # repository (ad-to/adto) is private: reading it needs ADTO_REPOS_TOKEN.
+    # Without it the wire fixtures are compared with flutter_adto's copy.
     env:
       TOKEN: ${{ secrets.ADTO_REPOS_TOKEN }}
+      # Work that spans the repos lands on one branch name in each (the
+      # `improvements` pull requests), so compare with the originals on this
+      # branch when they have it, else with their default branch.
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+      GIT_TERMINAL_PROMPT: 0
     steps:
       # Without the checkout's own token in .git/config, which git ls-remote
       # would send instead of ADTO_REPOS_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Work that spans the repos lands on one branch name in each (the
-      # `improvements` pull requests), so compare with the originals on this
-      # branch when they have it, else with their default branch.
       - name: Check out the originals
-        if: env.TOKEN != ''
-        env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          for repo in adto flutter_adto; do
-            url="https://x-access-token:${TOKEN}@github.com/ad-to/$repo.git"
+          checkout() {
+            repo="$1" url="$2" status=0
             # --exit-code answers 2 when the branch is missing; anything else
             # (no access, no network) fails the job.
-            if git ls-remote --exit-code --heads "$url" "$BRANCH" >/dev/null; then
-              git clone --depth 1 --branch "$BRANCH" "$url" "../$repo"
-            elif [ $? -eq 2 ]; then
-              git clone --depth 1 "$url" "../$repo"
-            else
-              exit 1
-            fi
+            git ls-remote --exit-code "$url" "refs/heads/$BRANCH" >/dev/null || status=$?
+            case $status in
+              0) git clone --quiet --depth 1 --branch "$BRANCH" "$url" "../$repo" ;;
+              2) git clone --quiet --depth 1 "$url" "../$repo" ;;
+              *) echo "::error::$repo could not be read"; exit 1 ;;
+            esac
             echo "$repo: $(git -C "../$repo" rev-parse --abbrev-ref HEAD) $(git -C "../$repo" rev-parse --short HEAD)"
-          done
-      - name: Compare
+          }
+          checkout flutter_adto https://github.com/ad-to/flutter_adto.git
+          if [ -n "$TOKEN" ]; then
+            checkout adto "https://x-access-token:${TOKEN}@github.com/ad-to/adto.git"
+          fi
+      - name: Compare with flutter_adto and the server
         if: env.TOKEN != ''
         run: bash tool/sync_shared.sh --check
-      - name: Skipped
+      - name: Compare with flutter_adto
         if: env.TOKEN == ''
-        run: echo "::warning::ADTO_REPOS_TOKEN is not set; the shared files were not compared."
+        run: |
+          bash tool/sync_shared.sh --check --flutter-only
+          echo "::warning::Not compared: the wire fixtures with the server's originals (ADTO_REPOS_TOKEN is not set). They match flutter_adto's copy."
 
   android:
     name: Android build (module Kotlin via the example)
