@@ -14,7 +14,7 @@ than this repository; this file says where.
 | `ios/AdtoModule.swift`, `android/src/main/java/app/adto/reactnative/` | The Expo module: maps the module's functions onto the shared native reads |
 | `ios/Shared/`, `android/src/main/java/app/adto/core/`, `ios/PrivacyInfo.xcprivacy`, `android/consumer-rules.pro`, `tool/check_r8_keeps.sh` | **Copied from flutter_adto by `tool/sync_shared.sh`; do not edit here** |
 | `plugin/src/` | The Expo config plugin |
-| `test/` | Jest: the SDK end to end with the native module and the network faked (`harness.ts`), the shared fixtures (`fixtures/`, also copied by the sync script) |
+| `test/` | Jest: the SDK end to end with the native module and the network faked (`harness.ts`), the shared fixtures (`fixtures/`) and behaviour cases (`behaviour/`), also copied by the sync script |
 | `example/` | An Expo app with every flow |
 | `doc/api-reference.md` | The API reference; `npm run llms` regenerates `llms.txt` from it |
 
@@ -24,7 +24,8 @@ than this repository; this file says where.
 npm ci
 npm test
 npm run typecheck
-npm run sync:check        # needs ../adto and ../flutter_adto checked out next to this repo
+npm run sync:check        # needs ../adto and ../flutter_adto checked out next to this repo; without
+                          # access to the server repo: npm run sync:check -- --flutter-only
 npm run llms -- --check
 cd example && npx expo prebuild && npx expo run:android   # or run:ios; a device or emulator
 ```

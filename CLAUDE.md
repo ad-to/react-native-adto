@@ -19,7 +19,8 @@ npm test && npm run typecheck && npm run format:check && npm run sync:check && n
 - The public API follows semantic versioning: a breaking change waits for the next major version.
   Never publish without being asked.
 - `ios/Shared/`, `android/src/main/java/app/adto/core/`, `ios/PrivacyInfo.xcprivacy`,
-  `android/consumer-rules.pro`, `tool/check_r8_keeps.sh` and `test/fixtures/` are copies
+  `android/consumer-rules.pro`, `tool/check_r8_keeps.sh`, `test/fixtures/` and `test/behaviour/`'s
+  `behaviour-cases.json` and `README.md` are copies
   (`tool/sync_shared.sh`); change the originals in flutter_adto or the server repo.
 - A behaviour change lands in flutter_adto too, with a test in each.
 - `doc/api-reference.md` is the reference; regenerate `llms.txt` after changing it.
