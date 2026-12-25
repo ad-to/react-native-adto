@@ -18,7 +18,9 @@ import { uuidV4 } from './uuid';
  *    age, not a number of tries;
  *  - `referrer_claimed` and friends: a non-definitive Play referrer is
  *    re-read on later launches, and marked claimed only once the server
- *    acknowledged it.
+ *    acknowledged it;
+ *  - `referrer_sent`: the server has a referrer from this install. A referrer
+ *    whose status is not final is sent only while it has none.
  */
 export type InstallStatus = 'pending' | 'tracked' | 'failed' | 'abandoned';
 
@@ -36,6 +38,9 @@ export type InstallState = {
   referrerClaimed: boolean;
   referrerStatus: string | null;
   referrerLaunches: number;
+  /** The server acknowledged a registration or a claim that carried a
+   *  referrer. False in a file written without it. */
+  referrerSent: boolean;
   asaClaimed: boolean;
   /** The install id the server lost; this registration replaces it. */
   recoveredFrom: string | null;
@@ -81,6 +86,7 @@ function toJson(s: InstallState): Record<string, unknown> {
   out.referrer_claimed = s.referrerClaimed;
   if (s.referrerStatus != null) out.referrer_status = s.referrerStatus;
   out.referrer_launches = s.referrerLaunches;
+  out.referrer_sent = s.referrerSent;
   out.asa_claimed = s.asaClaimed;
   if (s.recoveredFrom != null) out.recovered_from = s.recoveredFrom;
   out.plugin_version = s.pluginVersion;
@@ -116,6 +122,7 @@ export function installStateFromJson(j: unknown): InstallState | null {
     referrerClaimed: o.referrer_claimed === true,
     referrerStatus: typeof o.referrer_status === 'string' ? o.referrer_status : null,
     referrerLaunches: num(o.referrer_launches) ?? 0,
+    referrerSent: o.referrer_sent === true,
     asaClaimed: o.asa_claimed === true,
     recoveredFrom: typeof o.recovered_from === 'string' ? o.recovered_from : null,
     pluginVersion: typeof o.plugin_version === 'string' ? o.plugin_version : SDK_VERSION,
@@ -172,6 +179,7 @@ export class InstallStateStore {
         referrerClaimed: false,
         referrerStatus: null,
         referrerLaunches: 0,
+        referrerSent: false,
         asaClaimed: false,
         recoveredFrom: null,
         pluginVersion: SDK_VERSION,
@@ -218,6 +226,7 @@ export class InstallStateStore {
       referrerClaimed: existing?.referrerClaimed ?? false,
       referrerStatus: existing?.referrerStatus ?? null,
       referrerLaunches: 0,
+      referrerSent: false,
       asaClaimed: existing?.asaClaimed ?? false,
       recoveredFrom: lostInstallId,
       pluginVersion: SDK_VERSION,
@@ -237,7 +246,10 @@ export class InstallStateStore {
     return { kind: 'start', state: next };
   }
 
-  async markTracked(input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null }, now: Date = new Date()) {
+  async markTracked(
+    input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null; referrerSent?: boolean },
+    now: Date = new Date(),
+  ) {
     const s = this.state;
     if (!s) return null;
     const next: InstallState = {
@@ -247,6 +259,7 @@ export class InstallStateStore {
       installId: input.installId ?? s.installId,
       referrerClaimed: input.referrerClaimed,
       referrerStatus: input.referrerStatus ?? s.referrerStatus,
+      referrerSent: input.referrerSent ?? false,
       lastError: null,
     };
     await this.persist(next);
@@ -273,6 +286,16 @@ export class InstallStateStore {
     const s = this.state;
     if (!s) return null;
     const next: InstallState = { ...s, referrerClaimed: true, referrerStatus: status ?? s.referrerStatus };
+    await this.persist(next);
+    return next;
+  }
+
+  /** Ack-gated like markReferrerClaimed, for a referrer whose status is not
+   *  final: it does not go again, and the question stays open. */
+  async markReferrerSent() {
+    const s = this.state;
+    if (!s) return null;
+    const next: InstallState = { ...s, referrerSent: true };
     await this.persist(next);
     return next;
   }

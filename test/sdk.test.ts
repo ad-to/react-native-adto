@@ -1948,4 +1948,91 @@ describe('the store that installed the app has not answered', () => {
     await relaunch();
     expect(claims()).toEqual([expect.objectContaining({ install_referrer: click })]);
   });
+
+  const playFailed = { status: 'error' };
+
+  /** Relaunch `times` times and return every claim those launches sent. */
+  const claimsOver = async (times: number) => {
+    const all: Record<string, unknown>[] = [];
+    for (let i = 0; i < times; i++) {
+      await relaunch();
+      all.push(...claims());
+    }
+    return all;
+  };
+
+  it('a referrer Play answers with only on later launches is claimed once, while the store keeps failing', async () => {
+    answer = { google_play: playFailed, samsung: samsungFailed };
+    await launch();
+    expect(installs()[0]).not.toHaveProperty('install_referrer');
+
+    answer = { google_play: play, samsung: samsungFailed };
+    expect(await claimsOver(6)).toEqual([
+      expect.objectContaining({ install_referrer: ad, referrer_store: 'google_play', referrer_status: 'error' }),
+    ]);
+    expect(reads).toBe(6);
+  });
+
+  it("after a claim under the store's status, its click is still claimed", async () => {
+    answer = { google_play: playFailed, samsung: samsungFailed };
+    await launch();
+    answer = { google_play: play, samsung: samsungFailed };
+    expect(await claimsOver(2)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+
+    answer = { google_play: play, samsung: samsungClick };
+    expect(await claimsOver(2)).toEqual([expect.objectContaining({ install_referrer: click, referrer_status: 'ok' })]);
+  });
+
+  it('a late claim that fails on the network is sent by the next launch, once', async () => {
+    const server = h.answer!;
+    let offline = true;
+    h.answer = async (r) => {
+      if (offline && r.path.endsWith('/claim')) throw new TypeError('Network request failed');
+      return server(r);
+    };
+    let release!: () => void;
+    held = new Promise<void>((resolve) => (release = resolve));
+    await launch({ installReferrerTimeoutMs: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    release();
+    held = null;
+    await h.settle();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: ad })]);
+
+    offline = false;
+    expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+  });
+
+  it('a referrer on a registration the server replayed is claimed once: the server kept the first try, which may have had none', async () => {
+    const server = h.answer!;
+    h.answer = async (r) => {
+      if (r.path !== '/api/v1/app-installs') return server(r);
+      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-organic')), replayed: true }) };
+    };
+    await launch();
+    expect(installs()[0].install_referrer).toBe(ad);
+    expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+  });
+
+  it('a sentinel written without referrer_sent counts as nothing sent', async () => {
+    h.files.files.set(
+      INSTALL_FILE,
+      JSON.stringify({
+        v: 2,
+        status: 'tracked',
+        install_attempt_id: '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
+        install_id: 'ins_1',
+        attempt: 1,
+        created_at: new Date().toISOString(),
+        referrer_claimed: false,
+        referrer_status: 'error',
+        referrer_launches: 1,
+        asa_claimed: false,
+      }),
+    );
+    await launch();
+    expect(installs()).toEqual([]);
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: ad })]);
+    expect(await claimsOver(2)).toEqual([]);
+  });
 });
