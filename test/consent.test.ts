@@ -110,12 +110,13 @@ it('does not send on the next start what waited under a no that could not be sav
 });
 
 it('sends the same identify again after a no that could not be saved', async () => {
-  await sdk.initialize(waiting);
+  await sdk.initialize(config);
   await sdk.identify({ customerId: 'A' });
   const write = h.files.write;
   h.files.write = async (name, contents) => (name === state ? false : write(name, contents));
   await expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
   h.files.write = write;
+  expect(h.events()).toEqual([]);
   await sdk.dispose();
   sdk = h.sdk();
   await sdk.initialize(config);
