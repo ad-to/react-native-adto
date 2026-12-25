@@ -1704,13 +1704,19 @@ export class AdtoSdk {
             : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
         );
         if (!this.canSend(generation)) return { kind: 'settled' };
-        // A store referrer or copied link that a replayed registration
-        // carried, and the server has not read, is claimed now. A referrer
-        // that is not final waits for the next launch, which asks the stores
-        // again.
-        if (referrerUnseen && isDefinitiveStatus(outcome.referrer.status)) void this.claimReferrer(outcome.referrer, generation);
-        if (outcome.clipboard && response.replayed && response.matchSource !== 'clipboard')
-          void this.claimClipboard(outcome.clipboard, 'clipboard', generation);
+        // What a replayed registration carried and the server has not read is
+        // claimed now, one claim after another in the order a registration
+        // tries the signals, so that the network does not decide which link
+        // wins. A referrer that is not final waits for the next launch, which
+        // asks the stores again.
+        if (response.replayed) {
+          const { referrer, clipboard, meta } = outcome;
+          void (async () => {
+            if (referrerUnseen && isDefinitiveStatus(referrer.status)) await this.claimReferrer(referrer, generation);
+            if (clipboard && response.matchSource !== 'clipboard') await this.claimClipboard(clipboard, 'clipboard', generation);
+            if (meta && response.referrerSource !== 'meta') await this.claimMetaReferrer(meta, generation);
+          })();
+        }
         // Signals still in flight when the POST left.
         if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
         if (outcome.lateClipboard)
@@ -1954,6 +1960,7 @@ export class AdtoSdk {
     return {
       response,
       referrer,
+      meta,
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
@@ -2055,6 +2062,22 @@ export class AdtoSdk {
       if (!verdict) this.log('Install claim: unknown install, referrer retries stopped');
     } catch (e) {
       this.log(`Late referrer claim failed, will retry next launch: ${String(e)}`);
+    }
+  }
+
+  /** Meta's on-device referrer, when a replayed registration carried it. A
+   *  claim that fails is not sent again: later launches do not read it. */
+  private async claimMetaReferrer(meta: { referrer: string; ts: number | null; isCt: boolean | null }, generation: number): Promise<void> {
+    if (!this.canSend(generation)) return;
+    const installId = this.trackedInstallId;
+    if (!installId) return;
+    try {
+      const body: Json = { claim_source: 'late_referrer', meta_referrer: meta.referrer };
+      if (meta.ts != null) body.meta_referrer_ts = meta.ts;
+      if (meta.isCt != null) body.meta_referrer_is_ct = meta.isCt;
+      await this.claim(installId, body);
+    } catch (e) {
+      this.log(`Meta referrer claim failed: ${String(e)}`);
     }
   }
 

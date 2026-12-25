@@ -1327,6 +1327,21 @@ describe('settings, diagnostics and identity', () => {
       expect(h.bodies('/api/v1/links')).toEqual([{ slug: 'spring' }]);
     });
 
+    for (const [how, getAppInfo] of [
+      ['fails', () => Promise.reject(new Error('no package manager'))],
+      ['never answers', () => new Promise<never>(() => {})],
+    ] as const) {
+      it(`a read of the app name that ${how} leaves the link without it`, async () => {
+        await sdk.initialize(config);
+        await h.settle();
+        h.native.getAppInfo = getAppInfo;
+        await sdk.createLink({ slug: 'spring' });
+        await sdk.createReferralLink({ customerId: 'alice' });
+        expect(h.bodies('/api/v1/links')).toEqual([{ slug: 'spring' }]);
+        expect(h.bodies('/api/v1/referral-links')).toEqual([{ customer_id: 'alice' }]);
+      }, 10_000);
+    }
+
     it('the link goes as it was at the call, whatever the app changes afterwards', async () => {
       await sdk.initialize(config);
       const nested = { colour: 'red' };
@@ -2021,6 +2036,100 @@ describe('an answer whose body never arrives', () => {
     expect(await after(1000, sdk.flush())).toBe('resolved');
     expect(h.events().map((e) => e.client_event_id)).toHaveLength(3);
     expect(new Set(h.events().map((e) => e.client_event_id)).size).toBe(1);
+  });
+});
+
+// The server has the install from a try whose answer was lost, and answers that
+// verdict again without reading this request.
+describe('what only a replayed registration carried', () => {
+  const click = 'adto_click=store-click-1&adto_l=demo/welcome';
+  const link = 'https://demo.adto.app/spring?adto_click=copied-click-1';
+  const meta = 'adto_click=meta-click-1&adto_l=demo/welcome';
+  const byReferrer = { claim_source: 'late_referrer', install_referrer: click };
+  const byCopiedLink = { claim_source: 'clipboard', clipboard_url: link };
+  const byMeta = { claim_source: 'late_referrer', meta_referrer: meta, meta_referrer_ts: 1_700_000_000_000, meta_referrer_is_ct: true };
+
+  let verdict: Record<string, unknown>;
+  let cleared: number;
+  /** How the server answers each claim; a test replaces it. */
+  let answerClaim: (body: Record<string, unknown>) => Promise<string>;
+
+  beforeEach(() => {
+    cleared = 0;
+    verdict = { ...JSON.parse(wire('install-verdict-organic')), replayed: true };
+    // A verdict a deterministic signal decided is final.
+    answerClaim = async (body) => (body.install_referrer ? 'upgraded' : 'unchanged');
+    h.native.getInstallReferrers = async () => ({ google_play: { status: 'ok', referrer: click, attempts: 1, waitMs: 5 } });
+    h.native.pasteboardHasUrl = async () => true;
+    h.native.readPasteboardUrl = async () => link;
+    h.native.pasteboardChangeCount = async () => 7;
+    h.native.clearPasteboard = async () => (cleared++, true);
+    h.native.getMetaReferrer = async () => ({ referrer: meta, ts: 1_700_000_000_000, isCt: true });
+    h.answer = async (r) => {
+      if (r.path === '/api/v1/app-installs') return { body: JSON.stringify(verdict) };
+      if (!r.path.endsWith('/claim')) return undefined;
+      const claim = await answerClaim(JSON.parse(r.body));
+      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) };
+    };
+  });
+
+  const claims = () => h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
+  const launch = async () => {
+    await sdk.initialize({ ...config, collect: ['pasteboard'], fbAppId: '1234' });
+    await h.settle(40);
+  };
+
+  it('is claimed one signal after another, in the order a registration tries them', async () => {
+    const waiting: (() => void)[] = [];
+    answerClaim = (body) => new Promise((resolve) => waiting.push(() => resolve(body.install_referrer ? 'upgraded' : 'unchanged')));
+    await launch();
+    expect(claims()).toEqual([expect.objectContaining(byReferrer)]);
+
+    waiting.shift()!();
+    await h.settle();
+    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink]);
+
+    waiting.shift()!();
+    await h.settle();
+    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink, byMeta]);
+
+    waiting.shift()!();
+    await h.settle();
+    // The referrer has the install: the copied link stays on the pasteboard.
+    expect(cleared).toBe(0);
+  });
+
+  it('a claim that fails does not stop the ones after it', async () => {
+    answerClaim = async (body) => {
+      if (body.install_referrer || body.clipboard_url) throw new TypeError('Network request failed');
+      return 'upgraded';
+    };
+    await launch();
+    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink, byMeta]);
+  });
+
+  it('nothing more is claimed after an opt-out during an earlier claim', async () => {
+    let release!: () => void;
+    answerClaim = () => new Promise((resolve) => (release = () => resolve('upgraded')));
+    await launch();
+    await sdk.setEnabled(false);
+    release();
+    await h.settle(40);
+    expect(claims()).toEqual([expect.objectContaining(byReferrer)]);
+  });
+
+  it("Meta's referrer is not claimed once the verdict is credited to it", async () => {
+    h.native.getInstallReferrers = async () => ({ google_play: { status: 'organic', attempts: 1, waitMs: 5 } });
+    h.native.pasteboardHasUrl = async () => false;
+    verdict = { ...JSON.parse(wire('install-verdict-matched')), match_source: 'referrer', referrer_source: 'meta', replayed: true };
+    await launch();
+    expect(claims().filter((c) => c.meta_referrer)).toEqual([]);
+  });
+
+  it('nothing is claimed when the server read the registration', async () => {
+    verdict = JSON.parse(wire('install-verdict-organic'));
+    await launch();
+    expect(claims()).toEqual([]);
   });
 });
 
