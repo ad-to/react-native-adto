@@ -25,7 +25,14 @@ import {
   parseTempLink,
 } from './models/links';
 import { type AdtoDiagnostics, type AdtoSdkConfig, parseSdkConfig } from './models/sdkConfig';
-import { type HostEnvironment, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from './internal/environment';
+import {
+  deviceLanguage,
+  type HostEnvironment,
+  iosTextSize,
+  reactNativeEnvironment,
+  timezoneOffset,
+  utcOffsetMinutes,
+} from './internal/environment';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
 import { classifyInstallState } from './internal/installClassifier';
@@ -1190,7 +1197,7 @@ export class AdtoSdk {
       screenWidth: screen.width,
       screenHeight: screen.height,
       screenDensity: screen.density,
-      locale: s(info?.locale),
+      locale: deviceLanguage(s(info?.locale)),
     };
     if (info) this.cachedHardware = hw;
     return hw;
@@ -2314,12 +2321,12 @@ export class AdtoSdk {
    * stored events could not be cleared: collection stays off, and `true` can
    * be called again.
    *
-   * A rejected answer holds for this process only. When it was not saved, or
-   * the stored events could not be cleared before a yes, the previous choice
-   * and the queued events stay on the device, and the next launch reads that
-   * choice again: a saved yes collects and sends them. A saved opt-out whose
-   * clearing failed is finished by the next `initialize`, which rejects if it
-   * fails again.
+   * A rejected answer holds for this process only. When an opt-out was not
+   * saved, the queued events are still cleared, but the previous choice stays
+   * on the device and the next launch reads it again: a saved yes collects.
+   * When the stored events could not be cleared before a yes, both stay. A
+   * saved opt-out whose clearing failed is finished by the next `initialize`,
+   * which rejects if it fails again.
    */
   async setEnabled(enabled: boolean): Promise<void> {
     this.ensureInitialized();
@@ -2373,16 +2380,19 @@ export class AdtoSdk {
   /** The opt-out on disk, in order, never both at once: first the choice, so
    *  a launch that dies before the rest still knows to discard it. */
   private async saveAndDiscard(): Promise<void> {
-    try {
-      await this.sdkState.deny();
-    } catch {
-      throw AdtoError.configuration('The opt-out could not be saved. Collection is off; call setEnabled(false) again.');
-    }
+    const saved = await this.sdkState.deny().then(
+      () => true,
+      () => false,
+    );
+    // What was waiting is dropped even when the no could not be saved: the
+    // next launch reads the old choice, and would send it.
     this.parkedLinks = [];
     this.lastScreen = null;
     this.pendingPaste = null;
     this.clipboardRead = null;
-    if (!(await this.eventQueue.clear())) {
+    const cleared = await this.eventQueue.clear();
+    if (!saved) throw AdtoError.configuration('The opt-out could not be saved. Collection is off; call setEnabled(false) again.');
+    if (!cleared) {
       throw AdtoError.configuration('The opt-out is saved, but the queued events could not be cleared. Call setEnabled(false) again.');
     }
   }

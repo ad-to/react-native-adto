@@ -310,9 +310,10 @@ to name the customer.
 Handle the error: `setEnabled(false)` rejects with an `AdtoError` of type `configuration` when the
 phone's storage could not save the opt-out (tried twice) or clear the queued events. Collection
 stays off while the app runs, and `setEnabled(true)` rejects too until `setEnabled(false)`
-succeeds. An opt-out that was never saved is lost on restart: the previous choice and the queued
-events are still on the phone, so after a saved yes the next launch collects and sends them. A
-saved one is finished by the next `initialize`, which rejects if the clearing fails again.
+succeeds. The queued events are cleared even when the opt-out could not be saved, but an opt-out
+that was never saved is lost on restart: the previous choice is still on the phone, so after a
+saved yes the next launch collects again. A saved one is finished by the next `initialize`, which
+rejects if the clearing fails again.
 
 ```ts
 try {

@@ -1,5 +1,5 @@
 import { deviceReadTimeoutMs } from '../src/internal/deviceReads';
-import { iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from '../src/internal/environment';
+import { deviceLanguage, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from '../src/internal/environment';
 import { classifyInstallState } from '../src/internal/installClassifier';
 import { LinkDeduper } from '../src/internal/linkDeduper';
 import { isSensitiveUrl } from '../src/internal/linkFilter';
@@ -529,5 +529,33 @@ describe('install referrers', () => {
       native: async () => null,
     });
     expect(organic.result.status).toBe('organic');
+  });
+});
+
+// The server compares an install's language with the tap's browser language,
+// so it is written as the Flutter SDK writes it: `language_Script_REGION`.
+describe('deviceLanguage', () => {
+  it.each([
+    ['en-US', 'en_US'],
+    ['ar', 'ar'],
+    ['es-419', 'es_419'],
+    ['zh-Hans-CN', 'zh_Hans_CN'],
+    ['sr-Latn', 'sr_Latn'],
+    ['ca-ES-valencia', 'ca_ES'],
+    ['th-TH-u-nu-thai', 'th_TH'],
+    ['en-u-ca-buddhist', 'en'],
+    ['en-SA@rg=sazzzz', 'en_SA'],
+    // The codes Java kept after the standard renamed them.
+    ['iw-IL', 'he_IL'],
+    ['in-ID', 'id_ID'],
+    ['ji', 'yi'],
+    ['iw_IL', 'he_IL'],
+  ])('%s is %s', (tag, expected) => {
+    expect(deviceLanguage(tag)).toBe(expected);
+  });
+
+  it('answers null without a language', () => {
+    expect(deviceLanguage(null)).toBeNull();
+    expect(deviceLanguage('')).toBeNull();
   });
 });

@@ -65,13 +65,14 @@ it('routes links locally during denial without parking them for a later yes', as
   expect(h.bodies('/api/v1/app-opens')).toEqual([]);
 });
 
-it('reports two failed writes, keeps the queue untouched and blocks a racing enable until a successful opt-out', async () => {
+it('reports two failed writes of the no, clears the queue all the same and blocks a racing enable', async () => {
   await sdk.initialize(waiting);
   await sdk.trackEvent('pending');
   const write = h.files.write;
   const attempts: string[] = [];
-  h.files.write = async (name) => {
+  h.files.write = async (name, contents) => {
     attempts.push(name);
+    if (name !== state) return write(name, contents);
     if (attempts.length === 1) throw new Error('disk full');
     return false;
   };
@@ -81,12 +82,29 @@ it('reports two failed writes, keeps the queue untouched and blocks a racing ena
     expect(result).toMatchObject({ reason: { type: 'configuration' } });
   }
   await sdk.trackEvent('hidden');
-  expect(attempts).toEqual([state, state]);
-  expect(h.files.files.get(queue)).toContain('pending');
+  expect(attempts).toEqual([state, state, queue]);
+  expect(h.files.files.get(queue)).toBe('');
   expect(await sdk.isEnabled()).toBe(false);
   h.files.write = write;
   await sdk.setEnabled(false);
   await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events()).toEqual([]);
+});
+
+it('does not send on the next start what waited under a no that could not be saved', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('pending');
+  const write = h.files.write;
+  h.files.write = async (name, contents) => (name === state ? false : write(name, contents));
+  await expect(sdk.setEnabled(false)).rejects.toMatchObject({ type: 'configuration' });
+  h.files.write = write;
+  await sdk.dispose();
+  // Nothing says no on disk, so the next start collects.
+  sdk = h.sdk();
+  await sdk.initialize(config);
+  expect(await sdk.isEnabled()).toBe(true);
+  await sdk.flush();
   await h.settle();
   expect(h.events()).toEqual([]);
 });

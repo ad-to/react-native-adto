@@ -122,4 +122,21 @@ export function timezoneOffset(date: Date = new Date()): string {
   return `${sign}${Math.floor(abs / 60)}:${String(abs % 60).padStart(2, '0')}:00.000000`;
 }
 
+/** The codes Java, and so Android, kept after the standard renamed them. */
+const OLD_LANGUAGE_CODES: Record<string, string> = { iw: 'he', in: 'id', ji: 'yi' };
+
+/**
+ * A platform language tag (`zh-Hans-CN`) as the Flutter SDK writes it,
+ * `language_Script_REGION` (`zh_Hans_CN`): the server compares it with the
+ * language of the browser the link was tapped in. Variants and extensions
+ * are left out. Null without a language.
+ */
+export function deviceLanguage(tag: string | null): string | null {
+  const [language, ...rest] = (tag ?? '').split('@')[0].split(/[-_]/);
+  if (!language) return null;
+  const script = /^[A-Za-z]{4}$/.test(rest[0] ?? '') ? rest.shift() : undefined;
+  const region = /^([A-Za-z]{2}|[0-9]{3})$/.test(rest[0] ?? '') ? rest[0] : undefined;
+  return [OLD_LANGUAGE_CODES[language] ?? language, script, region].filter(Boolean).join('_');
+}
+
 declare const __DEV__: boolean;

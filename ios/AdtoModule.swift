@@ -136,7 +136,9 @@ public class AdtoModule: Module {
       "cpuType": "arm64",
       "osVersion": UIDevice.current.systemVersion,
       "isPhysicalDevice": physical,
-      "locale": Locale.current.identifier,
+      // The phone's first language (the app's own, when one is chosen in
+      // Settings), which is what a browser sends and the Flutter SDK reads.
+      "locale": Locale.preferredLanguages.first ?? "",
     ]
   }
 

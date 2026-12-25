@@ -57,7 +57,7 @@ export type DeviceInfo = {
   osBuild?: string;
   osVersion?: string;
   isPhysicalDevice?: boolean;
-  /** The device locale, e.g. `en_US`. */
+  /** The phone's first language, or the app's own language setting, as a tag: `en-US`. */
   locale?: string;
 };
 
