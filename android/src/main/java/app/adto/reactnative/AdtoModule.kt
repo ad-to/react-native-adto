@@ -6,6 +6,9 @@ import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import app.adto.core.AdtoDevice
 import app.adto.core.Pasteboard
 import expo.modules.kotlin.Promise
@@ -14,6 +17,7 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.io.FileNotFoundException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -71,7 +75,7 @@ class AdtoModule : Module() {
     AsyncFunction("getDeviceInfo") { deviceInfo() }
     AsyncFunction("getConnectivityType") { connectivityType() }
 
-    AsyncFunction("readState") { name: String -> stateFile(name)?.takeIf { it.exists() }?.readText() }
+    AsyncFunction("readState") { name: String -> readState(name) }
     AsyncFunction("writeState") { name: String, contents: String -> writeState(name, contents) }
     AsyncFunction("deleteState") { name: String -> stateFile(name)?.delete() ?: false }
 
@@ -98,12 +102,30 @@ class AdtoModule : Module() {
     return File(dir, name)
   }
 
-  /** Write to a sibling and rename, so a crash never leaves half a file. */
+  /** Null only when there is no such file. One that cannot be read throws:
+   *  it may hold an opt-out. (`File.exists` is false for both.) */
+  private fun readState(name: String): String? {
+    val file = stateFile(name) ?: throw IllegalArgumentException(name)
+    return try {
+      file.readText()
+    } catch (e: FileNotFoundException) {
+      try {
+        Os.stat(file.path)
+      } catch (s: ErrnoException) {
+        if (s.errno == OsConstants.ENOENT) return null
+      }
+      throw e
+    }
+  }
+
+  /** Write to a sibling and rename, so a crash never leaves half a file. A
+   *  rename that fails fails the write: writing over the file in place could
+   *  cut it short, and lose the choice in it. */
   private fun writeState(name: String, contents: String): Boolean = try {
     val target = stateFile(name) ?: throw IllegalArgumentException(name)
     val tmp = File(target.parentFile, "$name.tmp")
     tmp.writeText(contents)
-    tmp.renameTo(target) || run { target.writeText(contents); tmp.delete(); true }
+    tmp.renameTo(target) || run { tmp.delete(); false }
   } catch (_: Throwable) {
     false
   }

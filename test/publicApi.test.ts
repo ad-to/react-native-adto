@@ -71,5 +71,8 @@ describe('the public API', () => {
   it("the version is package.json's", () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
     expect(SDK_VERSION).toBe(pkg.version);
+    const gradle = fs.readFileSync(path.join(__dirname, '../android/build.gradle'), 'utf8');
+    expect(gradle).toContain(`version = '${pkg.version}'`);
+    expect(gradle).toContain(`versionName "${pkg.version}"`);
   });
 });
