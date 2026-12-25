@@ -18,6 +18,8 @@ All notable changes to react-native-adto are documented here. The format follows
 ### Added
 
 - `identify()` takes an optional `gender` (`'female'` or `'male'`).
+- `identify()` takes an optional `signInMethod` (`AdtoSignInMethod`): how the customer signed
+  up or signed in.
 
 ### Fixed
 

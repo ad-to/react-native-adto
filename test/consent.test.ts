@@ -218,6 +218,21 @@ it('a gender changed before the first consent answer is queued and sent, a repea
   expect(h.events().map((e) => e.gender)).toEqual(['f', 'm', 'f']);
 });
 
+it('a sign-in method changed before the first consent answer is queued and sent, a repeated one is skipped', async () => {
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'A', signInMethod: 'google' });
+  await sdk.identify({ customerId: 'A', signInMethod: 'apple' });
+  await sdk.identify({ customerId: 'A', signInMethod: 'apple' });
+  await sdk.dispose();
+  sdk = h.sdk();
+  await sdk.initialize(waiting);
+  await sdk.identify({ customerId: 'A', signInMethod: 'apple' });
+  await sdk.identify({ customerId: 'A', signInMethod: 'google' });
+  await sdk.setEnabled(true);
+  await h.settle();
+  expect(h.events().map((e) => e.sign_in_method)).toEqual(['google', 'apple', 'google']);
+});
+
 it('checks the saved queue after a restart, including changes of contact details and logout', async () => {
   const identity = { customerId: 'A', name: 'first' };
   await sdk.initialize(waiting);
