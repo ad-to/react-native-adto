@@ -257,7 +257,7 @@ await Adto.trackEvent('level_up', { level: 3 });
 await Adto.trackScreenView('product', { id: 42 });
 
 await Adto.flush(); // send now
-await Adto.logout(); // send now, then forget the user
+await Adto.logout(); // forget the user, then send what is queued
 ```
 
 An identical `identify` is skipped, and the first one on a new install is the user's signup lead.

@@ -6,8 +6,37 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`onLinkClick` gets links in the order they were opened.** Before, each arrived when its own
+  details did, so a slow launch link could send the app back after a later tap. A link from
+  `handleUrl` waits its turn too; `handleUrl` itself still returns as soon as that link is ready.
+- **A link waits at most 4 seconds for its details** (before, 30), then reaches `onLinkClick`
+  with `linkResolution` null. `resolveLink` is unchanged.
+- **`initialize()` no longer waits for the launch link's details**, so it can resolve before the
+  link reaches `onLinkClick`. Subscribe before `initialize()`, as before, or read
+  `getInitialLink()`.
+- **A first launch waits up to 2.5 seconds for the app settings** (before, 1.5), and a slower
+  answer is now saved instead of given up.
+- **`flush()`, `logout()` and `dispose()` wait for a send already on its way**, as in the
+  Flutter SDK. Before, they returned at once.
+- **`logout()` forgets the customer at once**, so an event tracked right after it, without
+  awaiting it, no longer carries the old customer.
+
 ### Fixed
 
+- **A link that arrived while the SDK was starting was lost.** It is now delivered after the
+  launch link.
+- **A listener missed the launch link when the app also called `getInitialLink()` early.** While
+  the SDK starts, `getInitialLink()` now waits for the start to take the link in, so listeners
+  get it too.
+- **A no and then a yes while events were on their way** left the new events waiting up to 30
+  seconds. They now go as soon as that send ends.
+- **A purchase whose `revenue` was NaN or infinite was sent** without an amount. It now tracks
+  nothing, with a warning when debug logging is on.
+- **An answer to events sent before an opt-out could register the install again** after a later
+  yes.
+- **App settings that arrived after `setEnabled(false)` were saved.** They are now ignored.
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have. This concerns only apps that add the store's library. A
   Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow

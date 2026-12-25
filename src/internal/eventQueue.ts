@@ -44,7 +44,11 @@ export class EventQueue {
   private loading: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private sender: EventBatchSender | null = null;
-  private sending = false;
+  /** The send under way. */
+  private sending: Promise<void> | null = null;
+  /** Sending was stopped and started again while that batch, from before, was
+   *  on its way: what is queued goes when it ends. */
+  private sendAgain = false;
   /** Bumped by [clear]: a load, an enqueue or a send that began before it
    *  brings nothing back and removes nothing. */
   private epoch = 0;
@@ -60,6 +64,7 @@ export class EventQueue {
 
   /** Begin periodic flushing. Safe to call repeatedly. */
   start(sender: EventBatchSender): void {
+    if (!this.sender && this.sending) this.sendAgain = true;
     this.sender = sender;
     this.timer ??= setInterval(() => void this.flush(), FLUSH_INTERVAL_MS);
   }
@@ -137,12 +142,21 @@ export class EventQueue {
     if (this.queue.length >= FLUSH_THRESHOLD) void this.flush();
   }
 
-  /** Deliver up to 100 events; concurrent calls coalesce. */
-  async flush(): Promise<void> {
+  /** Deliver up to 100 events. A call while a send is under way waits for
+   *  that one. */
+  flush(): Promise<void> {
     const sender = this.sender;
-    if (!sender || this.sending) return;
-    // Taken before any await: two calls in one turn must not both send.
-    this.sending = true;
+    if (!sender) return Promise.resolve();
+    // Set before any await: two calls in one turn must not both send.
+    return (this.sending ??= this.sendBatch(sender).then(() => {
+      this.sending = null;
+      if (!this.sendAgain) return;
+      this.sendAgain = false;
+      return this.flush();
+    }));
+  }
+
+  private async sendBatch(sender: EventBatchSender): Promise<void> {
     const epoch = this.epoch;
     try {
       await this.ensureLoaded();
@@ -162,8 +176,6 @@ export class EventQueue {
       }
     } catch {
       // A sender error means "retry later".
-    } finally {
-      this.sending = false;
     }
   }
 

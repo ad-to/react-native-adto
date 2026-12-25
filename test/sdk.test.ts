@@ -714,53 +714,95 @@ describe('a link nobody was listening for yet', () => {
     await h.settle();
     finish(launch);
     await initialized;
+    await h.settle();
     record();
     await h.settle();
     expect(slugs()).toEqual(['summer']);
   });
 
-  it('does not hold a slow tap after a newer tap reached a listener that has since left', async () => {
+  it('keeps the newer of two taps for a listener that comes after both', async () => {
     await sdk.initialize(config);
     const answer = delaySpring();
     const early = record();
     h.open(launch);
     h.open(later);
     await h.settle();
-    expect(slugs()).toEqual(['summer']);
     early.remove();
     answer();
     await h.settle();
+    expect(clicks).toHaveLength(0);
     record();
     await h.settle();
     expect(slugs()).toEqual(['summer']);
   });
 
-  it('still emits both taps to a listener present throughout resolution', async () => {
+  it('gives a listener both taps in the order they arrived, though the first resolves last', async () => {
     record();
     await sdk.initialize(config);
     const answer = delaySpring();
     h.open(launch);
     h.open(later);
     await h.settle();
+    expect(clicks).toHaveLength(0);
     answer();
     await h.settle();
-    expect(slugs()).toEqual(['summer', 'spring']);
+    expect(slugs()).toEqual(['spring', 'summer']);
   });
 
-  it('does not hold a slow tap after the newer held tap was consumed', async () => {
+  it('gives an in-app tap to listeners after a slower link that arrived before it', async () => {
+    record();
     await sdk.initialize(config);
     const answer = delaySpring();
     h.open(launch);
-    h.open(later);
+    expect((await sdk.handleUrl(later))?.slug).toBe('summer');
+    expect(clicks).toHaveLength(0);
+    answer();
     await h.settle();
+    expect(slugs()).toEqual(['spring', 'summer']);
+  });
+
+  /** A launch URL read that answers only after the SDK stopped waiting for it. */
+  const lateLaunchRead = async (listen = () => {}) => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    const { finish, initialized } = await delayLaunchRead();
+    listen();
+    h.open(later);
+    await jest.advanceTimersByTimeAsync(1500);
+    await initialized;
+    await h.settle();
+    return async () => {
+      finish(launch);
+      await h.settle();
+    };
+  };
+
+  it('a launch URL read that does not answer holds back neither the start nor other links', async () => {
+    const answer = await lateLaunchRead(() => record());
+    expect(slugs()).toEqual(['summer']);
+    await answer();
+    expect(slugs()).toEqual(['summer', 'spring']);
+    jest.useRealTimers();
+  });
+
+  it('a launch link read too late does not replace a newer tap that is held', async () => {
+    const answer = await lateLaunchRead();
+    await answer();
+    record();
+    await h.settle();
+    expect(slugs()).toEqual(['summer']);
+    jest.useRealTimers();
+  });
+
+  it('does not hold a late launch link after the newer held tap was consumed', async () => {
+    const answer = await lateLaunchRead();
     const first = record();
     await h.settle();
     first.remove();
-    answer();
-    await h.settle();
+    await answer();
     record();
     await h.settle();
     expect(slugs()).toEqual(['summer']);
+    jest.useRealTimers();
   });
 
   it('a pending launch read cannot consume a newer tap on the same URL', async () => {
