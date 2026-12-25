@@ -241,6 +241,8 @@ export class SdkStateStore {
   private markLogout(): Promise<unknown> {
     this.logoutMarked = true;
     return (this.writes = this.writes.then(async () => {
+      // A write queued before this one found no marker and took that back.
+      this.logoutMarked = true;
       try {
         await this.files.write(LOGOUT_FILE, '{}');
       } catch {

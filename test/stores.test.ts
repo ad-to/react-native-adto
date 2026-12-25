@@ -183,6 +183,30 @@ describe('the SDK state', () => {
   });
 });
 
+it('a no that could not be saved leaves no logout behind for a later customer', async () => {
+  const files = memoryFiles();
+  const store = new SdkStateStore(files);
+  await store.setCustomerId('A');
+  const write = files.write;
+  let failures = 0;
+  let ping: Promise<void> | undefined;
+  files.write = async (name, contents) => {
+    if (name !== '.adto_sdk_state.json' || failures === 2) return write(name, contents);
+    failures += 1;
+    // Queued behind the second try, and saved: the disk works again.
+    if (failures === 2) ping = store.setPingDay('2026-12-25');
+    return false;
+  };
+  await expect(store.deny()).rejects.toThrow('could not be saved');
+  await ping;
+  await store.deny();
+  await store.setEnabled(true);
+  await store.setCustomerId('B');
+  const next = new SdkStateStore(files);
+  await next.load();
+  expect(next.customerId).toBe('B');
+});
+
 describe('the SDK settings cache', () => {
   it('is fresh for cache_seconds', async () => {
     const files = memoryFiles();
