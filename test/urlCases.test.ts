@@ -25,7 +25,7 @@ describe('url-cases.json', () => {
   }
 
   it('keeps the whole URI, the app route included, for the app router', () => {
-    const raw = 'istoria://products/42?color=black&adto_click=abc123&adto_l=demo/welcome';
+    const raw = 'myapp://products/42?color=black&adto_click=abc123&adto_l=demo/welcome';
     const uri = parseUri(raw)!;
     expect(uri.raw).toBe(raw);
     expect(uri.queryParameters).toMatchObject({ adto_click: 'abc123', color: 'black' });

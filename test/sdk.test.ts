@@ -121,6 +121,7 @@ describe('links that open the app', () => {
       platform: 'android',
       link_params: { adto_campaign: 'chat' },
       utm_source: 'mail',
+      language: 'en_US',
     });
     expect(click.body).not.toContain('email');
     expect(click.body).not.toContain('example.com');
@@ -192,11 +193,11 @@ describe('links that open the app', () => {
     const clicks: AdtoLinkClick[] = [];
     sdk.onLinkClick((c) => clicks.push(c));
     await sdk.initialize(config);
-    h.open('istoria://products/42?adto_click=abc12345&adto_l=demo/welcome');
+    h.open('myapp://products/42?adto_click=abc12345&adto_l=demo/welcome');
     await h.settle();
     expect(clicks[0]).toMatchObject({ slug: 'welcome', username: 'demo' });
     expect(JSON.parse(h.requests.find((r) => r.path === '/api/v1/clicks')!.body).click_id).toBe('abc12345');
-    h.open('istoria://products/43');
+    h.open('myapp://products/43');
     await h.settle();
     expect(clicks[1]).toMatchObject({ slug: 'unknown', error: expect.objectContaining({ type: 'linkResolution' }) });
   });
@@ -898,7 +899,7 @@ describe('a link nobody was listening for yet', () => {
 
   it('an error is not kept and does not replace a link', async () => {
     await launched();
-    h.open('istoria://products/43');
+    h.open('myapp://products/43');
     await h.settle();
     record();
     await h.settle();

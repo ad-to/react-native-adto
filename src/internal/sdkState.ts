@@ -232,19 +232,23 @@ export class SdkStateStore {
    *  the logout is recorded beside it, for the start that can read it. */
   async logout(): Promise<void> {
     if (!this.loaded) await this.load();
-    let marked: Promise<unknown> | null = null;
-    if (this.keepStored) {
-      // Before the await: a read under way takes this logout too.
-      this.logoutMarked = true;
-      marked = this.writes = this.writes.then(async () => {
-        try {
-          await this.files.write(LOGOUT_FILE, '{}');
-        } catch {
-          // Best effort, as every logout.
-        }
-      });
-    }
+    // Before the await: a read under way takes this logout too.
+    const marked = this.keepStored ? this.markLogout() : null;
     await Promise.all([marked, this.setCustomerId(null)]);
+  }
+
+  /** Record beside the stored file that its customer is to be forgotten. */
+  private markLogout(): Promise<unknown> {
+    this.logoutMarked = true;
+    return (this.writes = this.writes.then(async () => {
+      // A write queued before this one found no marker and took that back.
+      this.logoutMarked = true;
+      try {
+        await this.files.write(LOGOUT_FILE, '{}');
+      } catch {
+        // Best effort, as every logout.
+      }
+    }));
   }
 
   async setCustomerId(customerId: string | null, identifyKey: string | null = null): Promise<void> {
@@ -290,7 +294,12 @@ export class SdkStateStore {
   async deny(): Promise<void> {
     if (!this.loaded) await this.load();
     this.refuse();
-    if (!(await this.write()) && !(await this.write())) throw new Error('The consent choice could not be saved');
+    if (!(await this.write()) && !(await this.write())) {
+      // The stored file still names the customer, whose identify may be among
+      // the events the caller drops: the next start must not skip it as sent.
+      await this.markLogout();
+      throw new Error('The consent choice could not be saved');
+    }
     this.forget();
   }
 

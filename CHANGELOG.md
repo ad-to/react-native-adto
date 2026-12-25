@@ -19,6 +19,17 @@ All notable changes to react-native-adto are documented here. The format follows
 - **Android: a referrer without AdTo's click could win over the one that has it.** When stores
   answer differently, a referrer that names a click now wins; before, the later install time
   alone decided.
+- **`language` could differ from what the phone's browser reports**, which works against
+  matching an install to the link tap before it. On iOS an app without the phone's language sent
+  the one the app fell back to (an Arabic phone reported `en_…`); it now sends the phone's first
+  language, or the app's own language setting. On Android, Hebrew, Indonesian and Yiddish were
+  sent with old codes (`iw`, `in`, `ji`), and some locales carried a suffix such as `_#Hans`.
+  Both platforms now write it as the Flutter SDK does (`zh_Hans_CN`). Part of this fix is in
+  the Swift and Kotlin code, so ship a new native build: a JavaScript-only (OTA) update on an
+  older binary does not include it.
+- **An opt-out that could not be saved kept the queued events**, which the next launch sent.
+  `setEnabled(false)` now clears them even when it rejects because the choice could not be saved,
+  and the next launch forgets the customer, so the same `identify` is sent again.
 - **Android: a store that was slow on the first launch was not asked again.** When the store that
   installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
   launches read again, at most five times.

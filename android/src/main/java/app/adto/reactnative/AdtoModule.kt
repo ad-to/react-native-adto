@@ -19,7 +19,6 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -189,7 +188,9 @@ class AdtoModule : Module() {
       "osBuild" to Build.ID,
       "osVersion" to Build.VERSION.RELEASE,
       "isPhysicalDevice" to !emulator,
-      "locale" to Locale.getDefault().toString(),
+      // The first language of the app's configuration, as the Flutter SDK
+      // reads it: the app's own language setting, when one is chosen.
+      "locale" to (appContext.currentActivity ?: context).resources.configuration.locales[0]?.toLanguageTag(),
     )
   }
 
