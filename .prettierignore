@@ -5,6 +5,7 @@ example/ios/
 example/android/
 example/.expo/
 test/fixtures/
+test/behaviour/behaviour-cases.json
 llms.txt
 package-lock.json
 example/package-lock.json

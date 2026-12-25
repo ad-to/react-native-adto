@@ -4,6 +4,8 @@
 #
 #   - the server's golden wire fixtures (ad-to/adto apps/worker/test/fixtures/wire)
 #   - the link-URL cases every SDK runs (flutter_adto test/fixtures/url-cases.json)
+#   - the behaviour cases every SDK runs, and the README that describes their
+#     format (flutter_adto test/behaviour)
 #   - the framework-free native reads (flutter_adto android/.../app/adto/core
 #     and the four Swift files below), which the Expo module only maps, and the
 #     iOS privacy manifest, which declares what they read
@@ -24,6 +26,8 @@ swift_files="AdtoDevice.swift AdtoKeychain.swift AdtoInstallDates.swift AdtoPast
 pairs=(
   "$server/apps/worker/test/fixtures/wire|test/fixtures/wire|*.json"
   "$flutter/test/fixtures|test/fixtures|url-cases.json"
+  "$flutter/test/behaviour|test/behaviour|behaviour-cases.json"
+  "$flutter/test/behaviour|test/behaviour|README.md"
   "$flutter/android/src/main/kotlin/app/adto/core|android/src/main/java/app/adto/core|*.kt"
 )
 
@@ -68,4 +72,4 @@ if [ "${1:-}" = "--check" ]; then
   [ $status -eq 0 ] && echo "shared files in sync"
   exit $status
 fi
-echo "copied the wire fixtures, url-cases.json, the shared native files and the R8 rules"
+echo "copied the wire fixtures, url-cases.json, the behaviour cases, the shared native files and the R8 rules"
