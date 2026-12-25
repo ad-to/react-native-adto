@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://adto.app"><img src=".github/adto-readme.png" alt="AdTo: React Native SDK" width="800"></a>
+  <a href="https://adto.app/?utm_source=react-native-adto&amp;utm_medium=readme"><img src=".github/adto-readme.png" alt="AdTo: React Native SDK" width="800"></a>
 </p>
 
 <div align="center">
@@ -20,7 +20,7 @@
 
 </div>
 
-With [AdTo](https://adto.app) you make links to your app. This package lets your React Native or
+With [AdTo](https://adto.app/?utm_source=react-native-adto&utm_medium=readme) you make links to your app. This package lets your React Native or
 Expo app:
 
 - **Open links.** A link opens your app when it is installed, and the store when it is not.
@@ -48,7 +48,7 @@ You need:
 
 ### 1. Get your SDK key
 
-Sign up at [dashboard.adto.app](https://dashboard.adto.app/login) and pick a username. Your
+Sign up at [dashboard.adto.app](https://dashboard.adto.app/login?tab=signup&utm_source=react-native-adto&utm_medium=readme) and pick a username. Your
 links will live on `<username>.adto.app`. Your **SDK key** (`adto_pub_…`) is in Dashboard →
 Settings → SDK keys.
 
