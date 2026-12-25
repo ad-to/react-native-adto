@@ -186,6 +186,29 @@ it('starts again after a dispose that still waits for a send', async () => {
   expect(urlHandlers.size).toBe(1);
 });
 
+it('stays off when it is disposed again before that start', async () => {
+  await sdk.initialize(config);
+  await h.settle();
+  const disposed = sdk.dispose();
+  const again = sdk.initialize(config);
+  const last = sdk.dispose();
+  await expect(again).rejects.toMatchObject({ type: 'configuration' });
+  await Promise.all([disposed, last]);
+  await h.settle();
+  expect(urlHandlers.size).toBe(0);
+  await expect(sdk.isEnabled()).rejects.toMatchObject({ type: 'configuration' });
+});
+
+it('starts when the last call of several is initialize', async () => {
+  await sdk.initialize(config);
+  await h.settle();
+  const calls = [sdk.dispose(), sdk.initialize(config), sdk.dispose(), sdk.initialize(config)];
+  const results = await Promise.allSettled(calls);
+  expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled', 'fulfilled']);
+  expect(urlHandlers.size).toBe(1);
+  expect(await sdk.isEnabled()).toBe(true);
+});
+
 describe('attribution data asked for before a no and a yes', () => {
   it.each([
     ['a lost install', { status: 404, body: '{"error":{"code":"install_not_found","message":"","request_id":"r"}}' }],

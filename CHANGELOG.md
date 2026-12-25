@@ -23,7 +23,8 @@ All notable changes to react-native-adto are documented here. The format follows
 - **`flush()`, `logout()` and `dispose()` wait for a send already on its way**, as in the
   Flutter SDK. Before, they returned at once. On a very slow network this can take over a
   minute, so don't hold your sign-out screen for `logout()`.
-- **`initialize()` waits for a `dispose()` still under way** instead of being refused.
+- **`initialize()` waits for a `dispose()` still under way** instead of being refused. If
+  `dispose()` is called again meanwhile, that start rejects and the SDK stays off.
 - **`logout()` forgets the customer at once**, so an event tracked right after it, without
   awaiting it, no longer carries the old customer.
 

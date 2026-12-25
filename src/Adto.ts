@@ -385,10 +385,17 @@ export class AdtoSdk {
    * (once per install; a try that fails is tried again later in the session
    * and on later launches), report the link that opened the app and start
    * listening for links. Call once, early; a failed call can be retried with
-   * a corrected config. After a `dispose()` still under way it waits for it.
+   * a corrected config. While a `dispose()` is still under way it waits for
+   * it, hears no `url` event yet, and rejects if `dispose()` is called again.
    */
   initialize(config: AdtoConfig): Promise<void> {
-    if (this.disposing) return this.disposing.then(() => this.initialize(config));
+    if (this.disposing) {
+      const calls = this.disposeCalls;
+      return this.disposing.then(() => {
+        if (calls !== this.disposeCalls) throw AdtoError.configuration('Adto was disposed before it started');
+        return this.initialize(config);
+      });
+    }
     if (this.initialized) return Promise.reject(AdtoError.configuration('Adto is already initialized'));
     this.initPromise ??= this.doInitialize(config).catch((e: unknown) => {
       this.initPromise = null;
@@ -461,11 +468,14 @@ export class AdtoSdk {
   /** Stop listening and the install retries, and flush once (which can wait
    *  for an install try, as `flush` does); queued events stay on disk. */
   dispose(): Promise<void> {
+    this.disposeCalls++;
     this.disposing ??= this.doDispose().finally(() => (this.disposing = null));
     return this.disposing;
   }
 
   private disposing: Promise<void> | null = null;
+  /** So that an `initialize()` waiting for one knows of a later one. */
+  private disposeCalls = 0;
 
   private async doDispose(): Promise<void> {
     this.linkSubscription?.remove();
