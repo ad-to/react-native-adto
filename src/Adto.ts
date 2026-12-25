@@ -385,9 +385,10 @@ export class AdtoSdk {
    * (once per install; a try that fails is tried again later in the session
    * and on later launches), report the link that opened the app and start
    * listening for links. Call once, early; a failed call can be retried with
-   * a corrected config.
+   * a corrected config. After a `dispose()` still under way it waits for it.
    */
   initialize(config: AdtoConfig): Promise<void> {
+    if (this.disposing) return this.disposing.then(() => this.initialize(config));
     if (this.initialized) return Promise.reject(AdtoError.configuration('Adto is already initialized'));
     this.initPromise ??= this.doInitialize(config).catch((e: unknown) => {
       this.initPromise = null;
@@ -459,7 +460,14 @@ export class AdtoSdk {
 
   /** Stop listening and the install retries, and flush once (which can wait
    *  for an install try, as `flush` does); queued events stay on disk. */
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    this.disposing ??= this.doDispose().finally(() => (this.disposing = null));
+    return this.disposing;
+  }
+
+  private disposing: Promise<void> | null = null;
+
+  private async doDispose(): Promise<void> {
     this.linkSubscription?.remove();
     this.linkSubscription = null;
     this.linkListeners.clear();
@@ -661,7 +669,9 @@ export class AdtoSdk {
       this.log('Initial link ignored: launched from history');
       return;
     }
-    this.handleIncomingLink(url, true, launch);
+    // Read after the start: on Android an app started without a screen (a
+    // background push) gets its launch link only once the user opens it.
+    this.handleIncomingLink(url, true, this.startup ? launch : { ...launch, receivedAt: this.deps.now() });
   }
 
   /** Returns the latest click for the launch URL, including a later tap on that URL.
@@ -678,7 +688,7 @@ export class AdtoSdk {
       if (!initial || launch.disposals !== this.disposals) return null;
       const uri = parseUri(initial);
       if (!uri || isSensitiveUrl(uri)) return null;
-      const [result, duplicate] = this.processOnce(uri, true, false, launch);
+      const [result, duplicate] = this.processOnce(uri, true, false, { ...launch, receivedAt: this.deps.now() });
       // The start could not read the launch link: the listeners get it from here.
       if (!duplicate) this.deliverInOrder(result.processing, result.arrival, initial);
       const click = await result.processing;
@@ -2543,13 +2553,15 @@ export class AdtoSdk {
       const verdict = parseInstallResponse(
         (await this.api('GET', `/api/v1/attribution?${query}`, { failure: 'Failed to fetch attribution', stillWanted })) as Json,
       );
-      this.lastInstallId ??= verdict.installId;
-      void this.sdkState.setInstallId(verdict.installId);
+      if (stillWanted()) {
+        this.lastInstallId ??= verdict.installId;
+        void this.sdkState.setInstallId(verdict.installId);
+      }
       return verdict;
     } catch (e) {
       if (e instanceof AdtoError && e.statusCode === 404) {
         // An install id the server lost: register again.
-        if (e.code === 'install_not_found') void this.recoverInstall();
+        if (e.code === 'install_not_found' && stillWanted()) void this.recoverInstall();
         return null;
       }
       throw e;

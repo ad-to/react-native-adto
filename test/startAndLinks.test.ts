@@ -125,6 +125,94 @@ describe('a link that arrives while the SDK starts', () => {
   });
 });
 
+describe('a launch link that can only be read later', () => {
+  // React Native on Android holds the read until the app has a screen.
+  it('gets the time it was read, not the time the app started', async () => {
+    fakeTime();
+    const { wait, release } = gate();
+    const { environment } = h;
+    h.environment = () => {
+      const env = environment();
+      return { ...env, linking: { ...env.linking!, getInitialURL: () => wait.then(() => launch) } };
+    };
+    sdk = h.sdk();
+    listen();
+    const initialized = sdk.initialize(config);
+    await pass(2000);
+    await initialized;
+    expect(slugs()).toEqual([]);
+    await pass(2 * 3_600_000);
+    const opened = Date.now();
+    release();
+    await pass(0);
+    expect(slugs()).toEqual(['spring']);
+    expect(clicks[0].receivedAt.getTime()).toBe(opened);
+    expect(h.bodies('/api/v1/app-opens')).toHaveLength(1);
+    await sdk.trackEvent('cart');
+    await sdk.flush();
+    expect(Date.parse(h.events()[0].open_at as string)).toBe(opened);
+  });
+});
+
+it('does not give a link replayed from recents to an app that asks for it during the start', async () => {
+  h.initialLink = launch;
+  h.native.getLaunchInfo = async () => ({ fromHistory: true, hasIntentData: true });
+  listen();
+  const release = hold('/api/v1/sdk-config');
+  const initialized = sdk.initialize(config);
+  await h.settle();
+  const initial = sdk.getInitialLink();
+  release();
+  await initialized;
+  expect(await initial).toBeNull();
+  await h.settle();
+  expect(slugs()).toEqual([]);
+  expect(h.paths.filter((p) => reports.test(p))).toEqual([]);
+});
+
+it('starts again after a dispose that still waits for a send', async () => {
+  await sdk.initialize(config);
+  await h.settle();
+  const release = hold('/api/v1/events', { status: 202, body: '{"accepted":1,"duplicates":0,"rejected":[]}' });
+  await sdk.trackEvent('a');
+  const disposed = sdk.dispose();
+  const again = sdk.initialize(config);
+  listen();
+  release();
+  await Promise.all([disposed, again]);
+  open(launch);
+  await h.settle();
+  expect(slugs()).toEqual(['spring']);
+  expect(urlHandlers.size).toBe(1);
+});
+
+describe('attribution data asked for before a no and a yes', () => {
+  it.each([
+    ['a lost install', { status: 404, body: '{"error":{"code":"install_not_found","message":"","request_id":"r"}}' }],
+    ['an install', undefined],
+  ])('changes nothing when the answer is %s', async (_name, reply) => {
+    await sdk.initialize(config);
+    await h.settle();
+    // The next launch holds no verdict, so it asks the server.
+    await sdk.dispose();
+    sdk = h.sdk();
+    await sdk.initialize(config);
+    await h.settle();
+    const installs = sent('/api/v1/app-installs').length;
+    const release = hold('/api/v1/attribution', reply);
+    const asked = sdk.getAttributionData();
+    await h.settle();
+    await sdk.setEnabled(false);
+    const state = h.files.files.get('.adto_sdk_state.json');
+    if (reply) await sdk.setEnabled(true);
+    release();
+    await asked;
+    await h.settle();
+    expect(sent('/api/v1/app-installs')).toHaveLength(installs);
+    if (!reply) expect(h.files.files.get('.adto_sdk_state.json')).toBe(state);
+  });
+});
+
 describe('the listeners for url events', () => {
   it('are one, also after a second initialize', async () => {
     const first = sdk.initialize(config);
