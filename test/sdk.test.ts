@@ -543,6 +543,23 @@ describe('events', () => {
     expect(installs[1].install_attempt_id).not.toBe(installs[0].install_attempt_id);
   });
 
+  it('a failed send is not followed by a request for every new event', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    h.responses['/api/v1/events'] = { status: 503, body: '' };
+    const requests = () => h.bodies('/api/v1/events').length;
+    const before = requests();
+    for (let i = 0; i < 60; i++) {
+      await sdk.trackEvent('opened_cart');
+      await h.settle();
+    }
+    expect(requests() - before).toBe(1);
+
+    delete h.responses['/api/v1/events'];
+    await sdk.flush();
+    expect(requests() - before).toBe(2);
+  });
+
   it('a malformed batch is dropped, a 503 kept', async () => {
     await sdk.initialize(config);
     await h.settle();

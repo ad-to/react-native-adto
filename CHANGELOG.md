@@ -30,6 +30,10 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ### Fixed
 
+- **A failed send of events was repeated for every new event.** From 20 waiting events on, each
+  one sent the batch again: 60 events without a connection made 41 requests. After a send that
+  failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
+  sends at once.
 - **A link that arrived while the SDK was starting was lost.** It is now delivered after the
   launch link.
 - **A listener missed the launch link when the app also called `getInitialLink()` early.** While

@@ -334,6 +334,78 @@ describe('the event queue', () => {
     q.stop();
   });
 
+  describe('after a batch that has to be sent again', () => {
+    let q: EventQueue;
+    let sent: number[];
+    let outcome: 'retry' | 'sent';
+    let held: Promise<void> | null;
+    const send = async (batch: unknown[]) => {
+      sent.push(batch.length);
+      const answer = outcome;
+      await held;
+      return answer;
+    };
+    /** Time for the send an event may have started to end. */
+    const settle = () => jest.advanceTimersByTimeAsync(0);
+    const addEach = async (count: number) => {
+      for (let i = 0; i < count; i++) {
+        await q.enqueue(ev('e'));
+        await settle();
+      }
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      sent = [];
+      outcome = 'retry';
+      held = null;
+      q = new EventQueue(memoryFiles());
+      q.start(send);
+    });
+    afterEach(() => {
+      q.stop();
+      jest.useRealTimers();
+    });
+
+    it('new events wait for the next tick, or each would send it again', async () => {
+      await addEach(60);
+      expect(sent).toEqual([20]);
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(sent).toEqual([20, 60]);
+      await addEach(1); // the tick's send was kept too
+      expect(sent).toEqual([20, 60]);
+
+      // The app's own call does not wait.
+      outcome = 'sent';
+      await q.flush();
+      expect(sent).toEqual([20, 60, 61]);
+      await addEach(20); // a success ends the wait
+      expect(sent).toEqual([20, 60, 61, 20]);
+    });
+
+    it('a start ends the wait', async () => {
+      await addEach(20);
+      q.stop();
+      q.start(send);
+      await addEach(1);
+      expect(sent).toEqual([20, 21]);
+    });
+
+    it('a batch sent before an opt-out sets no wait after it', async () => {
+      let answer!: () => void;
+      held = new Promise((resolve) => (answer = resolve));
+      await addEach(20);
+      q.stop();
+      await q.clear();
+      q.start(send);
+      answer();
+      await settle();
+      held = null;
+      await addEach(20);
+      expect(sent).toEqual([20, 20]);
+    });
+  });
+
   it('a stopped queue keeps events and sends nothing', async () => {
     const q = new EventQueue(memoryFiles());
     let calls = 0;
