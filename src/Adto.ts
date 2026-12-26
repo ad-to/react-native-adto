@@ -2270,6 +2270,13 @@ export class AdtoSdk {
       });
       const res = await this.send('POST', '/api/v1/events', raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, 'Failed to send events');
       const text = res.text;
+      // An answer that names no request is not AdTo's, such as the sign-in
+      // page of a Wi-Fi network: it has not taken the events, and its no
+      // drops none.
+      if (!res.headers.get('x-request-id')) {
+        this.log(`Events not sent: the answer (${res.status}) is not from AdTo`);
+        return 'retry';
+      }
       if (res.status >= 200 && res.status < 300) {
         try {
           const result = JSON.parse(text) as Json;

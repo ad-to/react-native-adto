@@ -20,7 +20,7 @@ export type Sent = {
   signal: AbortSignal | null;
 };
 /** [stalledBody]: the headers arrive and the body never does. */
-type Canned = { status?: number; body: string; headers?: Record<string, string>; stalledBody?: boolean };
+type Canned = { status?: number; body: string; headers?: Record<string, string>; stalledBody?: boolean; elsewhere?: boolean };
 
 export const wire = (name: string) => fs.readFileSync(path.join(__dirname, 'fixtures/wire', `${name}.json`), 'utf8');
 
@@ -37,8 +37,7 @@ export class Harness {
   deviceId: string | null = 'android-id-1';
   /** The SDK's clock; a test replaces it to move time. */
   clock: () => number = () => Date.now();
-  /** The server's clock: when set, every answer carries its Date header
-   *  and an x-request-id, as the API's own answers do. */
+  /** The server's clock: when set, every answer carries its Date header. */
   serverClock: (() => number) | null = null;
   native: Partial<NativeAdto> = {};
   /** The display settings React Native reports; replace a read to vary it. */
@@ -156,11 +155,13 @@ export class Harness {
           : url.pathname === '/api/v1/sdk-config'
             ? { status: 404, body: '{"error":{"code":"not_found","message":"no app","request_id":"r"}}' }
             : { body: '{"ok":true}' });
-    const fromServer = this.serverClock
-      ? { date: new Date(this.serverClock()).toUTCString(), 'x-request-id': `r-${this.requests.length}` }
-      : {};
+    // Every answer of AdTo's names its request; one from something in between,
+    // such as a Wi-Fi sign-in page, does not.
+    const fromAdto = reply.elsewhere
+      ? {}
+      : { 'x-request-id': `r-${this.requests.length}`, ...(this.serverClock ? { date: new Date(this.serverClock()).toUTCString() } : {}) };
     const replyHeaders = new Map(
-      Object.entries({ 'content-type': 'application/json', ...fromServer, ...(reply.headers ?? {}) }).map(([k, v]) => [k.toLowerCase(), v]),
+      Object.entries({ 'content-type': 'application/json', ...fromAdto, ...(reply.headers ?? {}) }).map(([k, v]) => [k.toLowerCase(), v]),
     );
     return {
       status: reply.status ?? 200,

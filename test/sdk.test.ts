@@ -560,6 +560,23 @@ describe('events', () => {
     expect(requests() - before).toBe(2);
   });
 
+  it.each([200, 403, 422])("an answer %i that is not AdTo's, such as a sign-in page, takes no event and drops none", async (status) => {
+    await sdk.initialize(config);
+    await h.settle();
+    h.responses['/api/v1/events'] = { status, body: '<html>Sign in</html>', elsewhere: true };
+    await sdk.trackEvent('opened_cart');
+    await sdk.flush();
+    await h.settle();
+    expect(h.bodies('/api/v1/events')).toHaveLength(1);
+
+    delete h.responses['/api/v1/events'];
+    await sdk.flush();
+    await h.settle();
+    expect(h.events().map((e) => e.event_name)).toEqual(['opened_cart', 'opened_cart']);
+    await sdk.flush();
+    expect(h.bodies('/api/v1/events')).toHaveLength(2); // AdTo has it now
+  });
+
   it('a malformed batch is dropped, a 503 kept', async () => {
     await sdk.initialize(config);
     await h.settle();

@@ -6,8 +6,8 @@ import { uuidV4 } from './uuid';
 export type EventSendOutcome =
   /** Accepted: the batch leaves the queue. */
   | 'sent'
-  /** Transient (network, 5xx, 401/408/429): the batch stays at the head for
-   *  the next tick, or a `flush` call before it. */
+  /** Transient (network, 5xx, 401/408/429, an answer that is not AdTo's): the
+   *  batch stays at the head for the next tick, or a `flush` call before it. */
   | 'retry'
   /** Rejected for good (another 4xx): dropped so it cannot wedge the queue. */
   | 'drop';
