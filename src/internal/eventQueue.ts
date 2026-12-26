@@ -6,7 +6,8 @@ import { uuidV4 } from './uuid';
 export type EventSendOutcome =
   /** Accepted: the batch leaves the queue. */
   | 'sent'
-  /** Transient (network, 5xx, 401/408/429): the batch stays at the head. */
+  /** Transient (network, 5xx, 401/408/429, an answer that is not AdTo's): the
+   *  batch stays at the head for the next tick, or a `flush` call before it. */
   | 'retry'
   /** Rejected for good (another 4xx): dropped so it cannot wedge the queue. */
   | 'drop';
@@ -38,13 +39,21 @@ const sameIdentity = (a: QueuedEvent, b: QueuedEvent) =>
  * over 32 KB dropped. Delivery is at-least-once; each event is stamped with
  * a `client_event_id` when queued, so a resend is byte-identical and the
  * server stores it once. Events older than seven days are dropped unsent.
+ * After a batch that has to be sent again, new events wait for the next tick.
  */
 export class EventQueue {
   private queue: QueuedEvent[] = [];
   private loading: Promise<void> | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private sender: EventBatchSender | null = null;
-  private sending = false;
+  /** The send under way. */
+  private sending: Promise<void> | null = null;
+  /** Sending was stopped and started again while that batch, from before, was
+   *  on its way: what is queued goes when it ends. */
+  private sendAgain = false;
+  /** The last batch has to be sent again. New events do not start that before
+   *  the next tick, or each of them would. */
+  private waitsForTick = false;
   /** Bumped by [clear]: a load, an enqueue or a send that began before it
    *  brings nothing back and removes nothing. */
   private epoch = 0;
@@ -60,8 +69,13 @@ export class EventQueue {
 
   /** Begin periodic flushing. Safe to call repeatedly. */
   start(sender: EventBatchSender): void {
+    if (!this.sender && this.sending) this.sendAgain = true;
     this.sender = sender;
-    this.timer ??= setInterval(() => void this.flush(), FLUSH_INTERVAL_MS);
+    this.waitsForTick = false;
+    this.timer ??= setInterval(() => {
+      this.waitsForTick = false;
+      void this.flush();
+    }, FLUSH_INTERVAL_MS);
   }
 
   /** Stop sending; queued events (and new ones) stay on disk. */
@@ -111,9 +125,10 @@ export class EventQueue {
   }
 
   /** Queue one event; an oversized one is dropped (counted). Flushes at the
-   *  threshold. With [deduplicateIdentify], an identify with the same fields
-   *  as the latest one queued is not queued again: before the first consent
-   *  answer the queue is the only record of what was identified. */
+   *  threshold, unless the last batch was kept. With [deduplicateIdentify], an
+   *  identify with the same fields as the latest one queued is not queued
+   *  again: before the first consent answer the queue is the only record of
+   *  what was identified. */
   async enqueue(input: QueuedEvent, deduplicateIdentify = false): Promise<void> {
     const event: QueuedEvent = { ...input, client_event_id: input.client_event_id ?? uuidV4() };
     if (utf8(JSON.stringify(event)).length > MAX_EVENT_BYTES) {
@@ -134,15 +149,24 @@ export class EventQueue {
       this.droppedEvents++;
     }
     await this.persist();
-    if (this.queue.length >= FLUSH_THRESHOLD) void this.flush();
+    if (this.queue.length >= FLUSH_THRESHOLD && !this.waitsForTick) void this.flush();
   }
 
-  /** Deliver up to 100 events; concurrent calls coalesce. */
-  async flush(): Promise<void> {
+  /** Deliver up to 100 events. A call while a send is under way waits for
+   *  that one. */
+  flush(): Promise<void> {
     const sender = this.sender;
-    if (!sender || this.sending) return;
-    // Taken before any await: two calls in one turn must not both send.
-    this.sending = true;
+    if (!sender) return Promise.resolve();
+    // Set before any await: two calls in one turn must not both send.
+    return (this.sending ??= this.sendBatch(sender).then(() => {
+      this.sending = null;
+      if (!this.sendAgain) return;
+      this.sendAgain = false;
+      return this.flush();
+    }));
+  }
+
+  private async sendBatch(sender: EventBatchSender): Promise<void> {
     const epoch = this.epoch;
     try {
       await this.ensureLoaded();
@@ -150,8 +174,9 @@ export class EventQueue {
       if (epoch !== this.epoch) return;
       const batch = this.queue.slice(0, MAX_BATCH);
       if (batch.length === 0) return;
-      const outcome = await sender(batch);
+      const outcome = await sender(batch).catch((): EventSendOutcome => 'retry');
       if (epoch !== this.epoch) return;
+      this.waitsForTick = outcome === 'retry';
       if (outcome === 'sent' || outcome === 'drop') {
         if (outcome === 'drop') this.droppedBatches++;
         // By identity: the cap may have dropped some of the batch from the
@@ -161,9 +186,7 @@ export class EventQueue {
         await this.persist();
       }
     } catch {
-      // A sender error means "retry later".
-    } finally {
-      this.sending = false;
+      // The file could not be read: what is queued stays.
     }
   }
 

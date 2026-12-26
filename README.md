@@ -257,7 +257,7 @@ await Adto.trackEvent('level_up', { level: 3 });
 await Adto.trackScreenView('product', { id: 42 });
 
 await Adto.flush(); // send now
-await Adto.logout(); // send now, then forget the user
+await Adto.logout(); // forget the user and send what is queued
 ```
 
 An identical `identify` is skipped, and the first one on a new install is the user's signup lead.
@@ -409,9 +409,15 @@ In debug builds, also set `testEnvironment: true` in the config plugin (bare Rea
 
 To test a fresh install:
 
-1. Delete the app (iOS), or run `adb shell pm clear <package>` (Android).
+1. Delete the app from the phone. On Android, `adb shell pm clear <package>` is not enough:
+   Google Play keeps the original install's referrer until the app is installed again.
 2. Tap one of your AdTo links.
-3. Install and open the app (a development build, not Expo Go). `onAppInstalled` fires.
+3. Install the app again and open it (a development build, not Expo Go). `onAppInstalled` fires.
+
+On a phone that had the app before, AdTo normally counts this as a reinstall (`isReinstall`),
+which can still match the link. For an Android phone to count as new,
+[erase it in the dashboard](https://docs.adto.app/dashboard/installs/) before you install again.
+An iPhone remembers the app in its Keychain, so use one that never had it.
 
 You get `matched: true` only when an exact signal reaches the app. On Android, that is the app
 installed from Google Play through the link (an app that was not installed through the link has
@@ -423,7 +429,7 @@ what is wrong:
 
 ```ts
 const report = await Adto.diagnostics();
-report.warnings; // e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
+report.warnings; // e.g. "Android App Links: go.acme.com is not verified, so its links open the browser."
 ```
 
 It compares the bundle ID or package, the iOS URL scheme, App Links verification per host, and

@@ -157,6 +157,12 @@ const PASTEBOARD_TIMEOUT_MS = 6000;
  *  10 s ends the try, and a later try sends it again. */
 const INSTALL_POST_TIMEOUT_MS = 15_000;
 const INSTALL_POST_ATTEMPTS = 2;
+/** How long a start with no cached app settings waits for them. The request
+ *  itself runs on, and its answer is kept when it lands. */
+const SETTINGS_WAIT_MS = 2500;
+/** How long an incoming link waits for its details before it reaches
+ *  `onLinkClick` without them. */
+const LINK_RESOLVE_TIMEOUT_MS = 4000;
 const MAX_IN_PROCESS_RETRY_AFTER_MS = 10_000;
 /** In-session install retries: after a try that failed for a reason that
  *  may pass (no connection, a timeout, a 5xx), the next try waits this long,
@@ -177,10 +183,19 @@ const MAX_PARKED_LINKS = 10;
 const HELD_CLICK_MS = 60_000;
 
 /** When a link reached the SDK: its place among the links (the cold start
- *  is the oldest), and how many times the SDK had been disposed. */
-type LinkArrival = { order: number; disposals: number };
+ *  is the oldest), and how many times the SDK had been disposed. [receivedAt]
+ *  is the time it came, for a link that is processed later than that: the
+ *  launch link, and one held while the SDK started. */
+type LinkArrival = { order: number; disposals: number; receivedAt?: number };
 type LinkResult = { arrival: LinkArrival; processing: Promise<AdtoLinkClick> };
 type LinkSubscription = { listener: (click: AdtoLinkClick) => void };
+
+/** A link on its way to the listeners; its click once processed. */
+type Delivery = { arrival: LinkArrival; click: AdtoLinkClick | null };
+
+/** A start that has not taken in the launch link yet: the links the 'url'
+ *  event brought meanwhile, and what `getInitialLink` waits for. */
+type Startup = { held: { url: string; arrival: LinkArrival }[]; done: Promise<void>; finish: () => void };
 
 /** A link click no listener was there for, and when it was held. */
 type HeldClick = { click: AdtoLinkClick; heldAt: number };
@@ -198,6 +213,7 @@ type ParkedLink = {
 /** A link read from the pasteboard, with the pasteboard's change
  *  counter at that read: the mark only this read's verdict clears against. */
 type PastedLink = { url: string; mark: number | null };
+type MetaReferrer = NonNullable<Awaited<ReturnType<typeof native.metaReferrer>>>;
 
 /** The first-launch pasteboard read; a read that outlives the POST comes
  *  back as [late]. */
@@ -299,6 +315,9 @@ export class AdtoSdk {
   private heldClick: HeldClick | null = null;
   private launchArrival: LinkArrival | null = null;
   private linkArrivals = 0;
+  private startup: Startup | null = null;
+  /** The links not yet given to the listeners, in the order they arrived. */
+  private deliveries: Delivery[] = [];
   /** Remember the newest valid click even after it was consumed or expired. */
   private latestClickOrder = 0;
   private disposals = 0;
@@ -319,7 +338,7 @@ export class AdtoSdk {
   private cachedHardware: HardwareInfo | null = null;
   private registeredThisProcess = false;
   /** A paste-button link (with its read's mark) that came before the install id. */
-  private pendingPaste: PastedLink | null = null;
+  private pendingPaste: { link: PastedLink; generation: number } | null = null;
   private launchedFromHistory = false;
   private parkedLinks: ParkedLink[] = [];
   private consentGeneration = 0;
@@ -367,9 +386,17 @@ export class AdtoSdk {
    * (once per install; a try that fails is tried again later in the session
    * and on later launches), report the link that opened the app and start
    * listening for links. Call once, early; a failed call can be retried with
-   * a corrected config.
+   * a corrected config. While a `dispose()` is still under way it waits for
+   * it, hears no `url` event yet, and rejects if `dispose()` is called again.
    */
   initialize(config: AdtoConfig): Promise<void> {
+    if (this.disposing) {
+      const calls = this.disposeCalls;
+      return this.disposing.then(() => {
+        if (calls !== this.disposeCalls) throw AdtoError.configuration('Adto was disposed before it started');
+        return this.initialize(config);
+      });
+    }
     if (this.initialized) return Promise.reject(AdtoError.configuration('Adto is already initialized'));
     this.initPromise ??= this.doInitialize(config).catch((e: unknown) => {
       this.initPromise = null;
@@ -383,11 +410,15 @@ export class AdtoSdk {
       throw AdtoError.configuration('AdtoConfig.apiKey is required');
     }
     this.config = resolveConfig(config);
-    // Reserve the launch before any wait. A tap can beat the platform's URL read.
-    const launch = this.linkArrival();
+    // Reserve the launch before any wait. A tap can beat the platform's URL
+    // read, and the launch link reached the app before any tap.
+    const launch = { ...this.linkArrival(), receivedAt: this.deps.now() };
     this.launchArrival = launch;
     try {
       this.env = this.deps.environment();
+      // Before the first wait: a link that arrives while the SDK starts must
+      // not be lost.
+      this.listenForLinks(launch);
       if (!hasNativeModule()) {
         this.warn(
           'The native module is missing (Expo Go, the web, or a build without the SDK): links are delivered, but no install is registered and nothing is kept between launches. Use a development build.',
@@ -426,6 +457,7 @@ export class AdtoSdk {
       this.initialized = false;
       this.linkSubscription?.remove();
       this.linkSubscription = null;
+      this.dropStartup();
       this.stopWatchingForeground();
       this.stopInstallRetries();
       throw e instanceof AdtoError && e.type === 'configuration'
@@ -436,7 +468,17 @@ export class AdtoSdk {
 
   /** Stop listening and the install retries, and flush once (which can wait
    *  for an install try, as `flush` does); queued events stay on disk. */
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    this.disposeCalls++;
+    this.disposing ??= this.doDispose().finally(() => (this.disposing = null));
+    return this.disposing;
+  }
+
+  private disposing: Promise<void> | null = null;
+  /** So that an `initialize()` waiting for one knows of a later one. */
+  private disposeCalls = 0;
+
+  private async doDispose(): Promise<void> {
     this.linkSubscription?.remove();
     this.linkSubscription = null;
     this.linkListeners.clear();
@@ -444,6 +486,8 @@ export class AdtoSdk {
     this.disposals++;
     this.launchArrival = null;
     this.heldClick = null;
+    this.deliveries = [];
+    this.dropStartup();
     this.installListeners.clear();
     await this.eventQueue.flush();
     this.eventQueue.stop();
@@ -491,7 +535,8 @@ export class AdtoSdk {
   // ============================================================
 
   /** Subscribe before `initialize()` to receive every open, including the launch.
-   *  If no one is listening, the latest valid system click waits up to 60 seconds
+   *  Links come in the order they arrived; one whose details take over 4 seconds
+   *  comes without them. If no one is listening, the latest valid system click waits up to 60 seconds
    *  for the first listener. It is delivered asynchronously, once, unless
    *  `getInitialLink()` already returned it. In-app clicks are never held. */
   onLinkClick(listener: (click: AdtoLinkClick) => void): AdtoSubscription {
@@ -571,13 +616,43 @@ export class AdtoSdk {
     }
   }
 
+  /** Listen for the links that open the running app. Those that arrive while
+   *  the SDK starts are held, and handled after the launch link. */
+  private listenForLinks(launch: LinkArrival): void {
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    this.startup = { held: [], done, finish };
+    this.linkSubscription =
+      this.env?.linking?.addEventListener('url', ({ url }) => {
+        if (launch.disposals !== this.disposals) return;
+        const arrival = this.linkArrival();
+        if (this.startup) this.startup.held.push({ url, arrival: { ...arrival, receivedAt: this.deps.now() } });
+        else this.handleIncomingLink(url, false, arrival);
+      }) ?? null;
+  }
+
+  /** The launch link is taken in: the held links follow it, in order. */
+  private finishStartup(): void {
+    const startup = this.startup;
+    if (!startup) return;
+    this.startup = null;
+    for (const { url, arrival } of startup.held) this.handleIncomingLink(url, false, arrival);
+    startup.finish();
+  }
+
+  /** The start failed, or the SDK was disposed: the held links are dropped. */
+  private dropStartup(): void {
+    this.startup?.finish();
+    this.startup = null;
+  }
+
+  /** Hand the launch link to processing. Waits for no link's details, so the
+   *  rest of the start does not wait for them either. */
   private async setupLinking(launch: LinkArrival): Promise<void> {
+    if (launch.disposals !== this.disposals) return;
     const linking = this.env?.linking;
-    if (!linking || launch.disposals !== this.disposals) return;
-    this.linkSubscription = linking.addEventListener('url', ({ url }) => {
-      if (launch.disposals === this.disposals) void this.handleIncomingLink(url, false, this.linkArrival());
-    });
     try {
+      if (!linking) return;
       if (this.isAndroid) {
         // A task re-launched from recents replays its original intent and
         // link: not a new open (Branch's FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY).
@@ -585,32 +660,48 @@ export class AdtoSdk {
         if (launch.disposals !== this.disposals) return;
         this.launchedFromHistory = info?.fromHistory ?? false;
       }
-      const initial = await linking.getInitialURL();
-      if (initial && launch.disposals === this.disposals) {
-        if (this.launchedFromHistory) {
-          this.linkDeduper.shouldProcess(initial.trim(), true, this.deps.now());
-          this.log('Initial link ignored: launched from history');
-          return;
-        }
-        await this.handleIncomingLink(initial, true, launch);
-      }
+      // A read that never answers must not keep the held links back; a late
+      // answer is still taken.
+      await withTimeout(
+        linking.getInitialURL().then((url) => this.takeLaunchLink(url, launch)),
+        AUX_TIMEOUT_MS,
+      );
     } catch (e) {
       this.log(`No initial link: ${String(e)}`);
+    } finally {
+      if (launch.disposals === this.disposals) this.finishStartup();
     }
   }
 
+  private takeLaunchLink(url: string | null | undefined, launch: LinkArrival): void {
+    if (!url || !this.initialized || launch.disposals !== this.disposals) return;
+    if (this.launchedFromHistory) {
+      this.linkDeduper.shouldProcess(url.trim(), true, this.deps.now());
+      this.log('Initial link ignored: launched from history');
+      return;
+    }
+    // Read after the start: on Android an app started without a screen (a
+    // background push) gets its launch link only once the user opens it.
+    this.handleIncomingLink(url, true, this.startup ? launch : { ...launch, receivedAt: this.deps.now() });
+  }
+
   /** Returns the latest click for the launch URL, including a later tap on that URL.
-   *  A listener added after this returned it does not get it again. */
+   *  While the SDK starts, it waits until the start has taken the launch link,
+   *  so a listener already subscribed gets it too. A listener added after this
+   *  returned it does not get it again. */
   async getInitialLink(): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
     const launch = this.launchArrival;
-    if (!launch || this.launchedFromHistory) return null;
+    await this.startup?.done;
+    if (!launch || launch.disposals !== this.disposals || !this.initialized || this.launchedFromHistory) return null;
     try {
       const initial = await this.env?.linking?.getInitialURL();
       if (!initial || launch.disposals !== this.disposals) return null;
       const uri = parseUri(initial);
       if (!uri || isSensitiveUrl(uri)) return null;
-      const [result] = this.processOnce(uri, true, false, launch);
+      const [result, duplicate] = this.processOnce(uri, true, false, { ...launch, receivedAt: this.deps.now() });
+      // The start could not read the launch link: the listeners get it from here.
+      if (!duplicate) this.deliverInOrder(result.processing, result.arrival, initial);
       const click = await result.processing;
       if (result.arrival.disposals !== this.disposals) return null;
       this.consumeClick(click, result.arrival);
@@ -629,8 +720,9 @@ export class AdtoSdk {
   /**
    * Route an AdTo link tapped inside the app (a chat message, a
    * push) like one that opened it: the open is reported (not a click) and
-   * current `onLinkClick` listeners receive it once. Returns the click,
-   * which is never replayed later, or null for a non-AdTo URL.
+   * current `onLinkClick` listeners receive it once, after the links that
+   * arrived before it. Returns the click, which is never replayed later, or
+   * null for a non-AdTo URL.
    */
   async handleUrl(url: string): Promise<AdtoLinkClick | null> {
     this.ensureInitialized();
@@ -642,14 +734,14 @@ export class AdtoSdk {
     }
     if (!this.parseLink(uri)) return null;
     const [result, duplicate] = this.processOnce(uri, false, true, this.linkArrival());
+    if (!duplicate) this.deliverInOrder(result.processing, result.arrival, url);
     const click = await result.processing;
     if (result.arrival.disposals !== this.disposals) return null;
     if (duplicate) this.consumeClick(click, result.arrival);
-    else this.emitClick(click, result.arrival);
     return click;
   }
 
-  private async handleIncomingLink(raw: string, initial: boolean, arrival: LinkArrival): Promise<void> {
+  private handleIncomingLink(raw: string, initial: boolean, arrival: LinkArrival): void {
     if (!this.initialized || !this.config) {
       this.emitClick(
         makeLinkClick({
@@ -662,27 +754,44 @@ export class AdtoSdk {
       );
       return;
     }
-    const uri = parseUri(raw);
-    if (!uri) return;
-    // OAuth and social-login callbacks are never clicks: not reported, not emitted.
-    if (isSensitiveUrl(uri)) {
-      this.log(`Ignoring a sensitive URL (auth callback): ${uri.scheme}`);
-      return;
-    }
     try {
+      const uri = parseUri(raw);
+      if (!uri) return;
+      // OAuth and social-login callbacks are never clicks: not reported, not emitted.
+      if (isSensitiveUrl(uri)) {
+        this.log(`Ignoring a sensitive URL (auth callback): ${uri.scheme}`);
+        return;
+      }
       const [result, duplicate] = this.processOnce(uri, initial, false, arrival);
-      if (!duplicate) this.emitClick(await result.processing, arrival);
+      if (!duplicate) this.deliverInOrder(result.processing, arrival, raw);
     } catch (e) {
-      this.emitClick(
+      this.deliverInOrder(Promise.reject(e), arrival, raw);
+    }
+  }
+
+  /** Give a link to the listeners once it is processed and every link before
+   *  it has been given, so they get them in the order they arrived. Nothing
+   *  else waits: its click and open are under way already. */
+  private deliverInOrder(processing: Promise<AdtoLinkClick>, arrival: LinkArrival, originalUrl: string): void {
+    const delivery: Delivery = { arrival, click: null };
+    this.deliveries.push(delivery);
+    const ready = (click: AdtoLinkClick) => {
+      delivery.click = click;
+      while (this.deliveries[0]?.click) {
+        const next = this.deliveries.shift()!;
+        this.emitClick(next.click!, next.arrival);
+      }
+    };
+    void processing.then(ready, (e: unknown) =>
+      ready(
         makeLinkClick({
-          originalUrl: raw,
+          originalUrl,
           slug: 'unknown',
           username: 'unknown',
           error: AdtoError.link(`Failed to process link: ${String(e)}`),
         }),
-        arrival,
-      );
-    }
+      ),
+    );
   }
 
   /** A duplicate shares both the resolution and its original arrival number.
@@ -711,7 +820,8 @@ export class AdtoSdk {
 
   private async processLink(uri: ParsedUri, inApp: boolean, arrival: LinkArrival): Promise<AdtoLinkClick> {
     const originalUrl = uri.raw;
-    const receivedAt = new Date(this.deps.now());
+    const started = this.deps.now();
+    const receivedAt = new Date(arrival.receivedAt ?? started);
     const parsed = this.parseLink(uri);
     if (!parsed) {
       return makeLinkClick({
@@ -750,7 +860,10 @@ export class AdtoSdk {
     let linkResolution: AdtoLinkResolution | null = null;
     try {
       if (!username) throw new Error('the account of a custom-domain link is not known yet');
-      linkResolution = await this.resolveLink(username, slug);
+      // The person who tapped is looking at the app: the account read above
+      // counts towards the wait.
+      const left = LINK_RESOLVE_TIMEOUT_MS - (this.deps.now() - started);
+      linkResolution = await this.resolve(username, slug, Math.min(Math.max(left, 0), LINK_RESOLVE_TIMEOUT_MS));
     } catch (e) {
       this.log(`Failed to resolve link details: ${String(e)}`);
     }
@@ -984,10 +1097,27 @@ export class AdtoSdk {
     return out;
   }
 
+  /** The app that makes a link: with it the server gives a new link to this
+   *  app. Without it, an account with several apps gets the link for its
+   *  oldest one. An `app_id` in the request wins. Empty when the app's name
+   *  can't be read in time. */
+  private async callerApp(): Promise<Json> {
+    const platform = this.isAndroid ? 'android' : this.isIOS ? 'ios' : null;
+    if (!platform) return {};
+    const name = (await guard(() => this.appInfo()))?.packageName;
+    // The server refuses the whole link for a longer one.
+    if (!name || name.length > 255) return {};
+    return { package_name: name, platform };
+  }
+
   /** Create a permanent link (needs an SDK key with links:write). */
   async createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink> {
+    this.ensureInitialized();
+    // Read into JSON now, before the wait for the app's name: the app may
+    // change its own objects right after the call.
+    const body = JSON.parse(JSON.stringify({ slug: input.slug, ...AdtoSdk.linkBody(input) })) as Json;
     const json = await this.api('POST', '/api/v1/links', {
-      body: { slug: input.slug, ...AdtoSdk.linkBody(input) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       failure: 'Failed to create link',
     });
@@ -996,8 +1126,10 @@ export class AdtoSdk {
 
   /** The customer's referral link, created on first use. */
   async createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink> {
+    // Made before the wait for the app's name, as in createLink.
+    const body = { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) };
     const json = await this.api('POST', '/api/v1/referral-links', {
-      body: { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       orStatus: 200,
       failure: 'Failed to create the referral link',
@@ -1078,8 +1210,13 @@ export class AdtoSdk {
 
   /** A link as anyone may see it (public, unsigned). */
   async resolveLink(username: string, slug: string): Promise<AdtoLinkResolution> {
+    return this.resolve(username, slug);
+  }
+
+  private async resolve(username: string, slug: string, timeoutMs?: number): Promise<AdtoLinkResolution> {
     const json = await this.api('GET', `/api/v1/resolve/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`, {
       auth: false,
+      timeoutMs,
       failure: 'Failed to resolve link',
     });
     return parseLinkResolution(json as Json);
@@ -1093,8 +1230,9 @@ export class AdtoSdk {
     const cached = await this.sdkConfig.load();
     // Collection off: the cached settings only, no request.
     if (!this.sdkState.enabled || this.sdkConfig.isFresh(this.deps.now())) return;
-    if (cached == null) await this.fetchSdkConfig(1500);
-    else void this.fetchSdkConfig();
+    const fetched = this.fetchSdkConfig();
+    // Without a cache the start waits, but not for long: the request runs on.
+    if (cached == null) await withTimeout(fetched, SETTINGS_WAIT_MS).catch(() => {});
   }
 
   private async fetchSdkConfig(timeoutMs?: number): Promise<AdtoSdkConfig | null> {
@@ -1109,6 +1247,8 @@ export class AdtoSdk {
         stillWanted,
       });
       const config = parseSdkConfig(json as Json);
+      // Collection may have gone off while the answer was on its way.
+      if (!stillWanted()) return null;
       await this.sdkConfig.save(config, this.deps.now());
       return config;
     } catch (e) {
@@ -1159,13 +1299,14 @@ export class AdtoSdk {
       if (states) {
         for (const host of server.linkHosts) {
           const state = states[host];
-          if (state !== 'verified') {
-            warnings.push(
-              state == null
-                ? `Android App Links: ${host} is not declared in the manifest intent filter.`
-                : `Android App Links: ${host} is ${state}, not verified, so links open the browser.`,
-            );
-          }
+          if (state === 'verified') continue;
+          const problem =
+            state == null
+              ? `${host} is not declared in the manifest intent filter.`
+              : state === 'selected'
+                ? `${host} is not verified. Its links open this app on this phone only because the user chose that in the phone's settings, unless opening supported links is turned off for the app.`
+                : `${host} is not verified, so its links open the browser.`;
+          warnings.push(`Android App Links: ${problem}`);
         }
       }
     }
@@ -1545,14 +1686,15 @@ export class AdtoSdk {
           void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
         void this.sdkState.setInstallId(response.installId);
         this.registeredThisProcess = true;
+        // A replayed verdict is the first try's: the server did not read
+        // this one's referrer, which may be the first to name the tap.
+        const referrerUnseen = response.replayed && hasReferrer(outcome.referrer);
         // A non-definitive referrer is asked again on later launches.
         await this.installState.markTracked(
           {
             installId: response.installId,
-            referrerClaimed: isDefinitiveStatus(outcome.referrer.status),
+            referrerClaimed: isDefinitiveStatus(outcome.referrer.status) && !referrerUnseen,
             referrerStatus: outcome.referrer.status,
-            // A replayed verdict is the first try's: the server did not read
-            // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
           },
           new Date(this.deps.now()),
@@ -1562,16 +1704,29 @@ export class AdtoSdk {
             ? `Install matched to ${response.username}/${response.slug} (${response.matchConfidence})`
             : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
         );
-        if (!this.canSend(generation)) return { kind: 'settled' };
+        if (!this.canSend(generation)) {
+          this.claimPendingPaste();
+          return { kind: 'settled' };
+        }
+        // What a replayed registration carried and the server has not read is
+        // claimed now, all in one claim: the server tries the signals in the
+        // order it tries a registration's, and a claim that fails cannot leave
+        // a later signal to take the install from the store referrer. A
+        // referrer that is not final names no tap, so no signal can take the
+        // install from it: it goes beside another one only so that the server
+        // has it, and alone it waits for the next launch, which asks the
+        // stores again.
+        if (response.replayed) {
+          const copied = response.matchSource === 'clipboard' ? null : outcome.clipboard;
+          const meta = response.referrerSource === 'meta' ? null : outcome.meta;
+          const carried = referrerUnseen && (isDefinitiveStatus(outcome.referrer.status) || copied || meta);
+          void this.claimSignals(carried ? outcome.referrer : null, generation, { copied, meta });
+        }
         // Signals still in flight when the POST left.
-        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
+        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimSignals(r, generation));
         if (outcome.lateClipboard)
           void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard', generation) : undefined));
-        const pendingPaste = this.pendingPaste;
-        if (pendingPaste) {
-          this.pendingPaste = null;
-          void this.claimClipboard(pendingPaste, 'paste_control', generation);
-        }
+        this.claimPendingPaste();
         return { kind: 'settled' };
       } catch (e) {
         // Downgrade the claim to a retry marker: a later try, in this session
@@ -1806,6 +1961,7 @@ export class AdtoSdk {
     return {
       response,
       referrer,
+      meta,
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
@@ -1869,45 +2025,73 @@ export class AdtoSdk {
     return this.lastInstallId ?? this.installState.current?.installId ?? this.sdkState.installId;
   }
 
-  /** Send a referrer read that happened after the registration. A final
-   *  answer settles the question, marked claimed only once the server
-   *  acknowledged it. A referrer whose status is not final goes only while the
-   *  server has none from this install (`referrer_sent`), and leaves the
-   *  question open. */
-  private async claimReferrer(referrer: ReferrerResult, generation: number): Promise<void> {
+  /** One claim with signals the server has not read: a referrer read after
+   *  the registration, or what a replayed registration carried. The claim is
+   *  tried in the order a registration's signals are.
+   *
+   *  A final referrer settles the question, marked claimed only once the
+   *  server acknowledged it. A referrer whose status is not final goes only
+   *  while the server has none from this install (`referrer_sent`), and leaves
+   *  the question open. A copied link or Meta referrer in a claim that fails
+   *  is not sent again: later launches do not read them. */
+  private async claimSignals(
+    read: ReferrerResult | null,
+    generation: number,
+    { copied = null, meta = null }: { copied?: PastedLink | null; meta?: MetaReferrer | null } = {},
+  ): Promise<void> {
     if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     const state = this.installState.current;
-    if (!installId || !this.config || state?.referrerClaimed) return;
-    const final = isDefinitiveStatus(referrer.status);
-    if (!final && (!hasReferrer(referrer) || state?.referrerSent)) return;
+    if (!installId || !this.config) return;
+    const owed = read && !state?.referrerClaimed && (isDefinitiveStatus(read.status) || (hasReferrer(read) && !state?.referrerSent));
+    const referrer = owed ? read : null;
+    if (!referrer && !copied && !meta) return;
     try {
-      const body: Json = {
-        claim_source: 'late_referrer',
-        referrer_status: referrer.status,
-        referrer_attempts: referrer.attempts,
-        referrer_wait_ms: referrer.waitMs,
-      };
-      if (hasReferrer(referrer)) {
-        body.install_referrer = referrer.referrer;
-        body.referrer_store = referrer.store;
+      const body: Json = { claim_source: !referrer && copied ? 'clipboard' : 'late_referrer' };
+      if (referrer) {
+        body.referrer_status = referrer.status;
+        body.referrer_attempts = referrer.attempts;
+        body.referrer_wait_ms = referrer.waitMs;
+        if (hasReferrer(referrer)) {
+          body.install_referrer = referrer.referrer;
+          body.referrer_store = referrer.store;
+        }
+        if (referrer.clickTs != null) body.referrer_click_ts = referrer.clickTs;
+        if (referrer.installBeginTs != null) body.install_begin_ts = referrer.installBeginTs;
+        if (referrer.clickServerTs != null) body.referrer_click_server_ts = referrer.clickServerTs;
+        if (referrer.installBeginServerTs != null) body.install_begin_server_ts = referrer.installBeginServerTs;
+        if (referrer.installVersion != null) body.install_version = referrer.installVersion;
+        if (referrer.instant != null) body.google_play_instant = referrer.instant;
+        if (this.installState.current) body.attempt = this.installState.current.attempt;
       }
-      if (referrer.clickTs != null) body.referrer_click_ts = referrer.clickTs;
-      if (referrer.installBeginTs != null) body.install_begin_ts = referrer.installBeginTs;
-      if (referrer.clickServerTs != null) body.referrer_click_server_ts = referrer.clickServerTs;
-      if (referrer.installBeginServerTs != null) body.install_begin_server_ts = referrer.installBeginServerTs;
-      if (referrer.installVersion != null) body.install_version = referrer.installVersion;
-      if (referrer.instant != null) body.google_play_instant = referrer.instant;
-      if (this.installState.current) body.attempt = this.installState.current.attempt;
+      if (copied) body.clipboard_url = copied.url;
+      if (meta) {
+        body.meta_referrer = meta.referrer;
+        if (meta.ts != null) body.meta_referrer_ts = meta.ts;
+        if (meta.isCt != null) body.meta_referrer_is_ct = meta.isCt;
+      }
       const verdict = await this.claim(installId, body);
+      if (copied && verdict?.claim === 'upgraded' && verdict.matchSource === 'clipboard')
+        void this.pasteboard.clearIfUnchanged(copied.mark);
       // Acknowledged: a final answer, or an install the server no longer knows
       // (404), settles the question.
-      if (final || !verdict) await this.installState.markReferrerClaimed(referrer.status);
-      else await this.installState.markReferrerSent();
+      if (referrer) {
+        if (isDefinitiveStatus(referrer.status) || !verdict) await this.installState.markReferrerClaimed(referrer.status);
+        else await this.installState.markReferrerSent();
+      }
       if (!verdict) this.log('Install claim: unknown install, referrer retries stopped');
     } catch (e) {
-      this.log(`Late referrer claim failed, will retry next launch: ${String(e)}`);
+      this.log(`Install claim failed, a referrer in it is retried next launch: ${String(e)}`);
     }
+  }
+
+  /** A link pasted before there was an install to claim it on, under the
+   *  consent it was pasted under. */
+  private claimPendingPaste(): void {
+    const pending = this.pendingPaste;
+    if (!pending) return;
+    this.pendingPaste = null;
+    void this.claimClipboard(pending.link, 'paste_control', pending.generation);
   }
 
   /** An AdTo URL from the pasteboard (alert answered late) or the paste
@@ -1917,7 +2101,7 @@ export class AdtoSdk {
     if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     if (!installId) {
-      this.pendingPaste = link;
+      this.pendingPaste = { link, generation };
       return;
     }
     try {
@@ -1972,8 +2156,8 @@ export class AdtoSdk {
         });
         // A no-op unless the answer is final, or a referrer the server has
         // none of yet.
-        await this.claimReferrer(read.result, generation);
-        if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
+        await this.claimSignals(read.result, generation);
+        if (read.late) void read.late.then((r) => this.claimSignals(r, generation));
       }
       if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
         const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
@@ -2086,13 +2270,21 @@ export class AdtoSdk {
       });
       const res = await this.send('POST', '/api/v1/events', raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, 'Failed to send events');
       const text = res.text;
+      // An answer that names no request is not AdTo's, such as the sign-in
+      // page of a Wi-Fi network: it has not taken the events, and its no
+      // drops none.
+      if (!res.headers.get('x-request-id')) {
+        this.log(`Events not sent: the answer (${res.status}) is not from AdTo`);
+        return 'retry';
+      }
       if (res.status >= 200 && res.status < 300) {
         try {
           const result = JSON.parse(text) as Json;
           if (Array.isArray(result.rejected) && result.rejected.length)
             this.log(`Events rejected by the server: ${JSON.stringify(result.rejected)}`);
-          // The server no longer knows this install.
-          if (result.action === 'reregister') void this.recoverInstall();
+          // The server no longer knows this install. An answer to a batch from
+          // before an opt-out starts nothing, also after a later yes.
+          if (result.action === 'reregister' && stillWanted()) void this.recoverInstall();
         } catch {
           // A 2xx without a body: still sent.
         }
@@ -2199,8 +2391,15 @@ export class AdtoSdk {
   }
 
   /** A purchase, renewal, refund or cancel. With `transactionId` and
-   *  `store` one purchase reported twice counts once. */
+   *  `store` one purchase reported twice counts once. A `revenue` of NaN or
+   *  infinity tracks nothing. */
   async trackConversion(c: AdtoConversion): Promise<void> {
+    this.ensureInitialized();
+    // A failed parse of a store price: JSON would send it as null.
+    if (typeof c.revenue === 'number' && !Number.isFinite(c.revenue)) {
+      this.warn(`trackConversion: revenue ${c.revenue} is not a number, not tracked`);
+      return;
+    }
     const type = c.transactionType ?? 'purchase';
     const e: Json = { type: 'conversion', event_name: c.eventName ?? type, revenue: c.revenue };
     if (c.currency != null) e.currency = c.currency;
@@ -2259,25 +2458,29 @@ export class AdtoSdk {
     return trackNavigation(ref, (name, params) => this.trackScreenView(name, params), options);
   }
 
-  /** Send up to 100 queued events now. Before the install is registered,
-   *  the batch first waits, at most 45 s, for an install try that is in
-   *  flight or due, so it can carry the install id. */
+  /** Send up to 100 queued events now; while a batch is on its way, wait for
+   *  that one instead. Before the install is registered, a batch first waits,
+   *  at most 45 s, for an install try that is in flight or due, so it can
+   *  carry the install id. */
   async flush(): Promise<void> {
     this.ensureInitialized();
     await this.eventQueue.flush();
   }
 
-  /** Flush (which can wait for an install try, as `flush` does), then
-   *  forget the customer id. While the saved consent choice cannot be read,
-   *  the logout is recorded and applied once it can. */
+  /** Forget the customer id, at once for the calls that follow, then flush
+   *  (which can wait for an install try, as `flush` does). While the saved
+   *  consent choice cannot be read, the logout is recorded and applied once it
+   *  can. */
   async logout(): Promise<void> {
     this.ensureInitialized();
     // Recorded for the start that can read the state.
     if (this.sdkState.unreadable) return this.sdkState.logout();
     if (this.sdkState.denied) return;
-    const generation = this.consentGeneration;
-    await this.eventQueue.flush();
-    if (generation === this.consentGeneration) await this.sdkState.logout();
+    // Forgotten before the first wait, so an event tracked without waiting for
+    // this call has no customer. The queued ones keep the one they were
+    // tracked with.
+    const forgotten = this.sdkState.logout();
+    await Promise.all([forgotten, this.eventQueue.flush()]);
   }
 
   /**
@@ -2431,13 +2634,15 @@ export class AdtoSdk {
       const verdict = parseInstallResponse(
         (await this.api('GET', `/api/v1/attribution?${query}`, { failure: 'Failed to fetch attribution', stillWanted })) as Json,
       );
-      this.lastInstallId ??= verdict.installId;
-      void this.sdkState.setInstallId(verdict.installId);
+      if (stillWanted()) {
+        this.lastInstallId ??= verdict.installId;
+        void this.sdkState.setInstallId(verdict.installId);
+      }
       return verdict;
     } catch (e) {
       if (e instanceof AdtoError && e.statusCode === 404) {
         // An install id the server lost: register again.
-        if (e.code === 'install_not_found') void this.recoverInstall();
+        if (e.code === 'install_not_found' && stillWanted()) void this.recoverInstall();
         return null;
       }
       throw e;
