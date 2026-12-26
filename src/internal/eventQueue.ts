@@ -125,9 +125,10 @@ export class EventQueue {
   }
 
   /** Queue one event; an oversized one is dropped (counted). Flushes at the
-   *  threshold, unless the last batch was kept. With [deduplicateIdentify], an identify with the same fields
-   *  as the latest one queued is not queued again: before the first consent
-   *  answer the queue is the only record of what was identified. */
+   *  threshold, unless the last batch was kept. With [deduplicateIdentify], an
+   *  identify with the same fields as the latest one queued is not queued
+   *  again: before the first consent answer the queue is the only record of
+   *  what was identified. */
   async enqueue(input: QueuedEvent, deduplicateIdentify = false): Promise<void> {
     const event: QueuedEvent = { ...input, client_event_id: input.client_event_id ?? uuidV4() };
     if (utf8(JSON.stringify(event)).length > MAX_EVENT_BYTES) {

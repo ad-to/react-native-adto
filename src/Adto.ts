@@ -1712,9 +1712,10 @@ export class AdtoSdk {
         // claimed now, all in one claim: the server tries the signals in the
         // order it tries a registration's, and a claim that fails cannot leave
         // a later signal to take the install from the store referrer. A
-        // referrer that is not final goes only beside another signal, which
-        // would otherwise get ahead of it; alone it waits for the next launch,
-        // which asks the stores again.
+        // referrer that is not final names no tap, so no signal can take the
+        // install from it: it goes beside another one only so that the server
+        // has it, and alone it waits for the next launch, which asks the
+        // stores again.
         if (response.replayed) {
           const copied = response.matchSource === 'clipboard' ? null : outcome.clipboard;
           const meta = response.referrerSource === 'meta' ? null : outcome.meta;

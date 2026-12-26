@@ -2137,6 +2137,13 @@ describe('what only a replayed registration carried', () => {
     expect(cleared).toBe(0);
   });
 
+  it('the copied link stays on the pasteboard when a claim changes nothing, whatever the install was matched by', async () => {
+    answerClaim = async () => ({ claim: 'unchanged', match_source: 'clipboard' });
+    await launch();
+    expect(claims()).toHaveLength(1);
+    expect(cleared).toBe(0);
+  });
+
   it('a claim that fails leaves the install to the referrer the next launch reads', async () => {
     answerClaim = async () => {
       throw new TypeError('Network request failed');
@@ -2171,6 +2178,25 @@ describe('what only a replayed registration carried', () => {
     await sdk.setEnabled(false);
     await sdk.setEnabled(true);
     await release();
+    expect(claims()).toEqual([]);
+  });
+
+  it('a referrer the stores answer with late is not claimed once consent was withdrawn, even given again', async () => {
+    verdict = JSON.parse(wire('install-verdict-organic'));
+    h.native.pasteboardHasUrl = async () => false;
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    h.native.getInstallReferrers = async () => {
+      await answered;
+      return { google_play: { status: 'ok', referrer: click, attempts: 1, waitMs: 5 } };
+    };
+    // The registration leaves without the referrer.
+    await sdk.initialize({ ...all, installReferrerTimeoutMs: 1 });
+    expect(h.bodies('/api/v1/app-installs')[0]).not.toHaveProperty('install_referrer');
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    answer();
+    await h.settle(40);
     expect(claims()).toEqual([]);
   });
 
