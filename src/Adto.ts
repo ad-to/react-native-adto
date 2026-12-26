@@ -213,6 +213,7 @@ type ParkedLink = {
 /** A link read from the pasteboard, with the pasteboard's change
  *  counter at that read: the mark only this read's verdict clears against. */
 type PastedLink = { url: string; mark: number | null };
+type MetaReferrer = NonNullable<Awaited<ReturnType<typeof native.metaReferrer>>>;
 
 /** The first-launch pasteboard read; a read that outlives the POST comes
  *  back as [late]. */
@@ -337,7 +338,7 @@ export class AdtoSdk {
   private cachedHardware: HardwareInfo | null = null;
   private registeredThisProcess = false;
   /** A paste-button link (with its read's mark) that came before the install id. */
-  private pendingPaste: PastedLink | null = null;
+  private pendingPaste: { link: PastedLink; generation: number } | null = null;
   private launchedFromHistory = false;
   private parkedLinks: ParkedLink[] = [];
   private consentGeneration = 0;
@@ -1096,10 +1097,27 @@ export class AdtoSdk {
     return out;
   }
 
+  /** The app that makes a link: with it the server gives a new link to this
+   *  app. Without it, an account with several apps gets the link for its
+   *  oldest one. An `app_id` in the request wins. Empty when the app's name
+   *  can't be read in time. */
+  private async callerApp(): Promise<Json> {
+    const platform = this.isAndroid ? 'android' : this.isIOS ? 'ios' : null;
+    if (!platform) return {};
+    const name = (await guard(() => this.appInfo()))?.packageName;
+    // The server refuses the whole link for a longer one.
+    if (!name || name.length > 255) return {};
+    return { package_name: name, platform };
+  }
+
   /** Create a permanent link (needs an SDK key with links:write). */
   async createLink(input: { slug: string; appId?: string } & AdtoLinkFields): Promise<AdtoLink> {
+    this.ensureInitialized();
+    // Read into JSON now, before the wait for the app's name: the app may
+    // change its own objects right after the call.
+    const body = JSON.parse(JSON.stringify({ slug: input.slug, ...AdtoSdk.linkBody(input) })) as Json;
     const json = await this.api('POST', '/api/v1/links', {
-      body: { slug: input.slug, ...AdtoSdk.linkBody(input) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       failure: 'Failed to create link',
     });
@@ -1108,8 +1126,10 @@ export class AdtoSdk {
 
   /** The customer's referral link, created on first use. */
   async createReferralLink(input: { customerId: string; campaign?: string }): Promise<AdtoLink> {
+    // Made before the wait for the app's name, as in createLink.
+    const body = { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) };
     const json = await this.api('POST', '/api/v1/referral-links', {
-      body: { customer_id: input.customerId, ...(input.campaign != null ? { campaign: input.campaign } : {}) },
+      body: { ...body, ...(await this.callerApp()) },
       expect: 201,
       orStatus: 200,
       failure: 'Failed to create the referral link',
@@ -1279,13 +1299,14 @@ export class AdtoSdk {
       if (states) {
         for (const host of server.linkHosts) {
           const state = states[host];
-          if (state !== 'verified') {
-            warnings.push(
-              state == null
-                ? `Android App Links: ${host} is not declared in the manifest intent filter.`
-                : `Android App Links: ${host} is ${state}, not verified, so links open the browser.`,
-            );
-          }
+          if (state === 'verified') continue;
+          const problem =
+            state == null
+              ? `${host} is not declared in the manifest intent filter.`
+              : state === 'selected'
+                ? `${host} is not verified. Its links open this app on this phone only because the user chose that in the phone's settings, unless opening supported links is turned off for the app.`
+                : `${host} is not verified, so its links open the browser.`;
+          warnings.push(`Android App Links: ${problem}`);
         }
       }
     }
@@ -1665,14 +1686,15 @@ export class AdtoSdk {
           void this.pasteboard.clearIfUnchanged(outcome.clipboard.mark);
         void this.sdkState.setInstallId(response.installId);
         this.registeredThisProcess = true;
+        // A replayed verdict is the first try's: the server did not read
+        // this one's referrer, which may be the first to name the tap.
+        const referrerUnseen = response.replayed && hasReferrer(outcome.referrer);
         // A non-definitive referrer is asked again on later launches.
         await this.installState.markTracked(
           {
             installId: response.installId,
-            referrerClaimed: isDefinitiveStatus(outcome.referrer.status),
+            referrerClaimed: isDefinitiveStatus(outcome.referrer.status) && !referrerUnseen,
             referrerStatus: outcome.referrer.status,
-            // A replayed verdict is the first try's: the server did not read
-            // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
           },
           new Date(this.deps.now()),
@@ -1682,16 +1704,29 @@ export class AdtoSdk {
             ? `Install matched to ${response.username}/${response.slug} (${response.matchConfidence})`
             : `Install tracked as organic${response.routing ? ` (routing candidate: ${response.routing.slug})` : ''}`,
         );
-        if (!this.canSend(generation)) return { kind: 'settled' };
+        if (!this.canSend(generation)) {
+          this.claimPendingPaste();
+          return { kind: 'settled' };
+        }
+        // What a replayed registration carried and the server has not read is
+        // claimed now, all in one claim: the server tries the signals in the
+        // order it tries a registration's, and a claim that fails cannot leave
+        // a later signal to take the install from the store referrer. A
+        // referrer that is not final names no tap, so no signal can take the
+        // install from it: it goes beside another one only so that the server
+        // has it, and alone it waits for the next launch, which asks the
+        // stores again.
+        if (response.replayed) {
+          const copied = response.matchSource === 'clipboard' ? null : outcome.clipboard;
+          const meta = response.referrerSource === 'meta' ? null : outcome.meta;
+          const carried = referrerUnseen && (isDefinitiveStatus(outcome.referrer.status) || copied || meta);
+          void this.claimSignals(carried ? outcome.referrer : null, generation, { copied, meta });
+        }
         // Signals still in flight when the POST left.
-        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimReferrer(r, generation));
+        if (outcome.lateReferrer) void outcome.lateReferrer.then((r) => this.claimSignals(r, generation));
         if (outcome.lateClipboard)
           void outcome.lateClipboard.then((link) => (link ? this.claimClipboard(link, 'clipboard', generation) : undefined));
-        const pendingPaste = this.pendingPaste;
-        if (pendingPaste) {
-          this.pendingPaste = null;
-          void this.claimClipboard(pendingPaste, 'paste_control', generation);
-        }
+        this.claimPendingPaste();
         return { kind: 'settled' };
       } catch (e) {
         // Downgrade the claim to a retry marker: a later try, in this session
@@ -1926,6 +1961,7 @@ export class AdtoSdk {
     return {
       response,
       referrer,
+      meta,
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
@@ -1989,45 +2025,73 @@ export class AdtoSdk {
     return this.lastInstallId ?? this.installState.current?.installId ?? this.sdkState.installId;
   }
 
-  /** Send a referrer read that happened after the registration. A final
-   *  answer settles the question, marked claimed only once the server
-   *  acknowledged it. A referrer whose status is not final goes only while the
-   *  server has none from this install (`referrer_sent`), and leaves the
-   *  question open. */
-  private async claimReferrer(referrer: ReferrerResult, generation: number): Promise<void> {
+  /** One claim with signals the server has not read: a referrer read after
+   *  the registration, or what a replayed registration carried. The claim is
+   *  tried in the order a registration's signals are.
+   *
+   *  A final referrer settles the question, marked claimed only once the
+   *  server acknowledged it. A referrer whose status is not final goes only
+   *  while the server has none from this install (`referrer_sent`), and leaves
+   *  the question open. A copied link or Meta referrer in a claim that fails
+   *  is not sent again: later launches do not read them. */
+  private async claimSignals(
+    read: ReferrerResult | null,
+    generation: number,
+    { copied = null, meta = null }: { copied?: PastedLink | null; meta?: MetaReferrer | null } = {},
+  ): Promise<void> {
     if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     const state = this.installState.current;
-    if (!installId || !this.config || state?.referrerClaimed) return;
-    const final = isDefinitiveStatus(referrer.status);
-    if (!final && (!hasReferrer(referrer) || state?.referrerSent)) return;
+    if (!installId || !this.config) return;
+    const owed = read && !state?.referrerClaimed && (isDefinitiveStatus(read.status) || (hasReferrer(read) && !state?.referrerSent));
+    const referrer = owed ? read : null;
+    if (!referrer && !copied && !meta) return;
     try {
-      const body: Json = {
-        claim_source: 'late_referrer',
-        referrer_status: referrer.status,
-        referrer_attempts: referrer.attempts,
-        referrer_wait_ms: referrer.waitMs,
-      };
-      if (hasReferrer(referrer)) {
-        body.install_referrer = referrer.referrer;
-        body.referrer_store = referrer.store;
+      const body: Json = { claim_source: !referrer && copied ? 'clipboard' : 'late_referrer' };
+      if (referrer) {
+        body.referrer_status = referrer.status;
+        body.referrer_attempts = referrer.attempts;
+        body.referrer_wait_ms = referrer.waitMs;
+        if (hasReferrer(referrer)) {
+          body.install_referrer = referrer.referrer;
+          body.referrer_store = referrer.store;
+        }
+        if (referrer.clickTs != null) body.referrer_click_ts = referrer.clickTs;
+        if (referrer.installBeginTs != null) body.install_begin_ts = referrer.installBeginTs;
+        if (referrer.clickServerTs != null) body.referrer_click_server_ts = referrer.clickServerTs;
+        if (referrer.installBeginServerTs != null) body.install_begin_server_ts = referrer.installBeginServerTs;
+        if (referrer.installVersion != null) body.install_version = referrer.installVersion;
+        if (referrer.instant != null) body.google_play_instant = referrer.instant;
+        if (this.installState.current) body.attempt = this.installState.current.attempt;
       }
-      if (referrer.clickTs != null) body.referrer_click_ts = referrer.clickTs;
-      if (referrer.installBeginTs != null) body.install_begin_ts = referrer.installBeginTs;
-      if (referrer.clickServerTs != null) body.referrer_click_server_ts = referrer.clickServerTs;
-      if (referrer.installBeginServerTs != null) body.install_begin_server_ts = referrer.installBeginServerTs;
-      if (referrer.installVersion != null) body.install_version = referrer.installVersion;
-      if (referrer.instant != null) body.google_play_instant = referrer.instant;
-      if (this.installState.current) body.attempt = this.installState.current.attempt;
+      if (copied) body.clipboard_url = copied.url;
+      if (meta) {
+        body.meta_referrer = meta.referrer;
+        if (meta.ts != null) body.meta_referrer_ts = meta.ts;
+        if (meta.isCt != null) body.meta_referrer_is_ct = meta.isCt;
+      }
       const verdict = await this.claim(installId, body);
+      if (copied && verdict?.claim === 'upgraded' && verdict.matchSource === 'clipboard')
+        void this.pasteboard.clearIfUnchanged(copied.mark);
       // Acknowledged: a final answer, or an install the server no longer knows
       // (404), settles the question.
-      if (final || !verdict) await this.installState.markReferrerClaimed(referrer.status);
-      else await this.installState.markReferrerSent();
+      if (referrer) {
+        if (isDefinitiveStatus(referrer.status) || !verdict) await this.installState.markReferrerClaimed(referrer.status);
+        else await this.installState.markReferrerSent();
+      }
       if (!verdict) this.log('Install claim: unknown install, referrer retries stopped');
     } catch (e) {
-      this.log(`Late referrer claim failed, will retry next launch: ${String(e)}`);
+      this.log(`Install claim failed, a referrer in it is retried next launch: ${String(e)}`);
     }
+  }
+
+  /** A link pasted before there was an install to claim it on, under the
+   *  consent it was pasted under. */
+  private claimPendingPaste(): void {
+    const pending = this.pendingPaste;
+    if (!pending) return;
+    this.pendingPaste = null;
+    void this.claimClipboard(pending.link, 'paste_control', pending.generation);
   }
 
   /** An AdTo URL from the pasteboard (alert answered late) or the paste
@@ -2037,7 +2101,7 @@ export class AdtoSdk {
     if (!this.canSend(generation)) return;
     const installId = this.trackedInstallId;
     if (!installId) {
-      this.pendingPaste = link;
+      this.pendingPaste = { link, generation };
       return;
     }
     try {
@@ -2092,8 +2156,8 @@ export class AdtoSdk {
         });
         // A no-op unless the answer is final, or a referrer the server has
         // none of yet.
-        await this.claimReferrer(read.result, generation);
-        if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
+        await this.claimSignals(read.result, generation);
+        if (read.late) void read.late.then((r) => this.claimSignals(r, generation));
       }
       if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
         const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
@@ -2206,6 +2270,13 @@ export class AdtoSdk {
       });
       const res = await this.send('POST', '/api/v1/events', raw, this.authHeaders(raw, true), HTTP_TIMEOUT_MS, 'Failed to send events');
       const text = res.text;
+      // An answer that names no request is not AdTo's, such as the sign-in
+      // page of a Wi-Fi network: it has not taken the events, and its no
+      // drops none.
+      if (!res.headers.get('x-request-id')) {
+        this.log(`Events not sent: the answer (${res.status}) is not from AdTo`);
+        return 'retry';
+      }
       if (res.status >= 200 && res.status < 300) {
         try {
           const result = JSON.parse(text) as Json;
