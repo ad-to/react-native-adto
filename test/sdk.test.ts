@@ -1535,7 +1535,7 @@ describe('iOS', () => {
       h.answer = async (r) => {
         if (r.path === '/api/v1/app-installs') return { body: JSON.stringify(verdict) };
         if (!r.path.endsWith('/claim')) return undefined;
-        return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim: 'upgraded' }) };
+        return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim: 'upgraded', match_source: 'clipboard' }) };
       };
       await sdk.initialize(config);
       await h.settle();
@@ -2045,20 +2045,21 @@ describe('what only a replayed registration carried', () => {
   const click = 'adto_click=store-click-1&adto_l=demo/welcome';
   const link = 'https://demo.adto.app/spring?adto_click=copied-click-1';
   const meta = 'adto_click=meta-click-1&adto_l=demo/welcome';
-  const byReferrer = { claim_source: 'late_referrer', install_referrer: click };
-  const byCopiedLink = { claim_source: 'clipboard', clipboard_url: link };
-  const byMeta = { claim_source: 'late_referrer', meta_referrer: meta, meta_referrer_ts: 1_700_000_000_000, meta_referrer_is_ct: true };
+  const byReferrer = { claim_source: 'late_referrer', install_referrer: click, referrer_store: 'google_play', referrer_status: 'ok' };
+  const byMeta = { meta_referrer: meta, meta_referrer_ts: 1_700_000_000_000, meta_referrer_is_ct: true };
 
   let verdict: Record<string, unknown>;
   let cleared: number;
   /** How the server answers each claim; a test replaces it. */
-  let answerClaim: (body: Record<string, unknown>) => Promise<string>;
+  let answerClaim: (body: Record<string, unknown>) => Promise<{ claim: string; match_source: string }>;
+  /** When set, the registration is answered only once this completes. */
+  let held: Promise<void> | null;
 
   beforeEach(() => {
     cleared = 0;
+    held = null;
     verdict = { ...JSON.parse(wire('install-verdict-organic')), replayed: true };
-    // A verdict a deterministic signal decided is final.
-    answerClaim = async (body) => (body.install_referrer ? 'upgraded' : 'unchanged');
+    answerClaim = async () => ({ claim: 'upgraded', match_source: 'referrer' });
     h.native.getInstallReferrers = async () => ({ google_play: { status: 'ok', referrer: click, attempts: 1, waitMs: 5 } });
     h.native.pasteboardHasUrl = async () => true;
     h.native.readPasteboardUrl = async () => link;
@@ -2066,64 +2067,114 @@ describe('what only a replayed registration carried', () => {
     h.native.clearPasteboard = async () => (cleared++, true);
     h.native.getMetaReferrer = async () => ({ referrer: meta, ts: 1_700_000_000_000, isCt: true });
     h.answer = async (r) => {
-      if (r.path === '/api/v1/app-installs') return { body: JSON.stringify(verdict) };
+      if (r.path === '/api/v1/app-installs') {
+        await held;
+        return { body: JSON.stringify(verdict) };
+      }
       if (!r.path.endsWith('/claim')) return undefined;
-      const claim = await answerClaim(JSON.parse(r.body));
-      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), claim }) };
+      const answer = await answerClaim(JSON.parse(r.body));
+      return { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-matched')), ...answer }) };
     };
   });
 
   const claims = () => h.requests.filter((r) => r.path.endsWith('/claim')).map((r) => JSON.parse(r.body));
+  const all = { ...config, collect: ['pasteboard' as const], fbAppId: '1234' };
   const launch = async () => {
-    await sdk.initialize({ ...config, collect: ['pasteboard'], fbAppId: '1234' });
+    await sdk.initialize(all);
     await h.settle(40);
   };
-
-  it('is claimed one signal after another, in the order a registration tries them', async () => {
-    const waiting: (() => void)[] = [];
-    answerClaim = (body) => new Promise((resolve) => waiting.push(() => resolve(body.install_referrer ? 'upgraded' : 'unchanged')));
+  /** A launch whose registration is not answered until `release` is called;
+   *  `initialize` waits for it. */
+  const launchUnanswered = async () => {
+    let release!: () => void;
+    held = new Promise((resolve) => (release = resolve));
+    const initialized = sdk.initialize(all);
+    await h.settle(40);
+    expect(h.bodies('/api/v1/app-installs')).toHaveLength(1);
+    return async () => {
+      release();
+      await initialized;
+      await h.settle(40);
+    };
+  };
+  const relaunch = async () => {
+    await sdk.dispose();
+    sdk = h.sdk();
+    h.requests.length = 0;
     await launch();
-    expect(claims()).toEqual([expect.objectContaining(byReferrer)]);
+  };
 
-    waiting.shift()!();
-    await h.settle();
-    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink]);
+  it('goes in one claim, so the server picks as it does for a registration', async () => {
+    await launch();
+    expect(claims()).toEqual([expect.objectContaining({ ...byReferrer, clipboard_url: link, ...byMeta })]);
+  });
 
-    waiting.shift()!();
-    await h.settle();
-    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink, byMeta]);
+  it('a copied link that upgrades the install is cleared from the pasteboard', async () => {
+    answerClaim = async () => ({ claim: 'upgraded', match_source: 'clipboard' });
+    await launch();
+    expect(cleared).toBe(1);
+  });
 
-    waiting.shift()!();
-    await h.settle();
-    // The referrer has the install: the copied link stays on the pasteboard.
+  it('the copied link stays on the pasteboard when the referrer upgrades the install', async () => {
+    await launch();
     expect(cleared).toBe(0);
   });
 
-  it('a claim that fails does not stop the ones after it', async () => {
-    answerClaim = async (body) => {
-      if (body.install_referrer || body.clipboard_url) throw new TypeError('Network request failed');
-      return 'upgraded';
+  it('a claim that fails leaves the install to the referrer the next launch reads', async () => {
+    answerClaim = async () => {
+      throw new TypeError('Network request failed');
     };
     await launch();
-    expect(claims()).toEqual([expect.objectContaining(byReferrer), byCopiedLink, byMeta]);
-  });
-
-  it('nothing more is claimed after an opt-out during an earlier claim', async () => {
-    let release!: () => void;
-    answerClaim = () => new Promise((resolve) => (release = () => resolve('upgraded')));
-    await launch();
-    await sdk.setEnabled(false);
-    release();
-    await h.settle(40);
     expect(claims()).toEqual([expect.objectContaining(byReferrer)]);
+
+    answerClaim = async () => ({ claim: 'upgraded', match_source: 'referrer' });
+    await relaunch();
+    expect(claims()).toEqual([expect.objectContaining(byReferrer)]);
+    expect(claims()[0]).not.toHaveProperty('clipboard_url');
+    expect(claims()[0]).not.toHaveProperty('meta_referrer');
+
+    await relaunch();
+    expect(claims()).toEqual([]);
   });
 
-  it("Meta's referrer is not claimed once the verdict is credited to it", async () => {
+  it('a referrer that is not final goes beside the other signals, and the stores are asked again', async () => {
+    const ad = 'utm_source=apps.facebook.com&utm_content=x';
+    const play = { status: 'ok', referrer: ad, attempts: 1, waitMs: 5 };
+    h.native.getInstallReferrers = async () => ({ google_play: play, samsung: { status: 'error', installer: true } });
+    await launch();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: ad, referrer_status: 'error', clipboard_url: link, ...byMeta })]);
+
+    h.native.getInstallReferrers = async () => ({ google_play: play, samsung: { status: 'ok', referrer: click, installer: true } });
+    await relaunch();
+    expect(claims()).toEqual([expect.objectContaining({ install_referrer: click, referrer_status: 'ok' })]);
+  });
+
+  it('nothing is claimed for a consent withdrawn while the registration was out, even once given again', async () => {
+    const release = await launchUnanswered();
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    await release();
+    expect(claims()).toEqual([]);
+  });
+
+  it('a link pasted after consent was given again is claimed, though the registration was sent before', async () => {
+    verdict = JSON.parse(wire('install-verdict-organic'));
+    h.native.pasteboardHasUrl = async () => false;
+    const release = await launchUnanswered();
+    await sdk.setEnabled(false);
+    await sdk.setEnabled(true);
+    sdk.handlePastedUrl(link);
+    await h.settle();
+    await release();
+    expect(claims()).toEqual([{ claim_source: 'paste_control', clipboard_url: link }]);
+  });
+
+  it("Meta's referrer is left out once the verdict is credited to it", async () => {
     h.native.getInstallReferrers = async () => ({ google_play: { status: 'organic', attempts: 1, waitMs: 5 } });
     h.native.pasteboardHasUrl = async () => false;
     verdict = { ...JSON.parse(wire('install-verdict-matched')), match_source: 'referrer', referrer_source: 'meta', replayed: true };
     await launch();
-    expect(claims().filter((c) => c.meta_referrer)).toEqual([]);
+    expect(claims()).toEqual([]);
   });
 
   it('nothing is claimed when the server read the registration', async () => {
