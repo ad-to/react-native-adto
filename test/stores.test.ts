@@ -91,6 +91,48 @@ describe('the install sentinel', () => {
         plugin_version: '1.0.0',
       }),
     });
+
+  it('asa_owed is made only by the first try of a new install, and ends with the token', async () => {
+    const files = memoryFiles();
+    const reopened = async () => {
+      const store = new InstallStateStore(files);
+      await store.load();
+      return store;
+    };
+    const tracked = { installId: 'i', referrerClaimed: true, referrerStatus: 'not_android' };
+
+    // Not by a later try, whatever the phone says then.
+    let store = new InstallStateStore(files);
+    await store.begin(1);
+    await store.markFailed('timeout');
+    await store.begin(1, new Date(), true);
+    await store.markTracked({ ...tracked, asaOpen: true });
+    expect((await reopened()).current).toMatchObject({ asaOwed: false });
+
+    await files.remove(INSTALL_FILE);
+    store = new InstallStateStore(files);
+    const first = await store.begin(1, new Date(), true);
+    expect((await reopened()).current).toMatchObject({ status: 'pending', asaOwed: true });
+    await store.markFailed('timeout');
+    await store.begin(1);
+    await store.markTracked({ ...tracked, asaOpen: true });
+    // An answer about another registration says nothing about this one.
+    await store.markAsaClaimed('another');
+    expect((await reopened()).current).toMatchObject({ asaOwed: true, asaClaimed: false });
+    await store.markAsaClaimed(first.state.installAttemptId);
+    expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed: true });
+    await store.beginRecovery('i');
+    expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed: false });
+
+    for (const asaClaimed of [true, false]) {
+      await files.remove(INSTALL_FILE);
+      store = new InstallStateStore(files);
+      await store.begin(1, new Date(), true);
+      await store.markTracked({ ...tracked, asaClaimed });
+      expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed });
+    }
+  });
+
   const DAY = 24 * 3_600_000;
 
   it('an install an older SDK gave up on after ten tries is retried while it is younger than 14 days', async () => {

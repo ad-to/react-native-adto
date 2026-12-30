@@ -76,6 +76,8 @@ type AdtoConfig = {
 
 Without `collect`: the device tier on, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard's Apps page (else the token on, the pasteboard on iOS only, OEM referrers on), the advertising id only with a provider.
 
+To prevent the SDK from reading or sending the token even on the first launch, pass `collect` without `appleSearchAdsToken`. The dashboard switch takes effect once the SDK receives the setting. Before then, the SDK may send a token, which the server discards when the switch is off. By default only a new install sends the token; a phone that had the app before does so only when `collect` names it.
+
 `type AdtoAdvertisingId = { id: string | null; limited?: boolean }`: a limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
 ## Lifecycle

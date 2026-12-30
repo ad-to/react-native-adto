@@ -19,6 +19,17 @@ let token: string | null;
 let hold: Promise<void> | null;
 let osVersion: string | null;
 
+// An app from the store: its build is a little older than its folders.
+const DAY = 86_400_000;
+const made = Date.now() - 60_000;
+const dates = ({ builtDaysLater = -3, firstSeen = made } = {}) => ({
+  executableCtime: made + builtDaysLater * DAY,
+  libraryCtime: made,
+  documentsCtime: made,
+  keychainFirstInstall: firstSeen,
+});
+let installDates: Partial<ReturnType<typeof dates>> | null;
+
 beforeEach(() => {
   h = new Harness();
   h.os = 'ios';
@@ -32,6 +43,8 @@ beforeEach(() => {
     return token;
   };
   h.native.getDeviceInfo = async () => ({ model: 'iPhone16,1', manufacturer: 'Apple', ...(osVersion ? { osVersion } : {}) });
+  installDates = dates();
+  h.native.getInstallDates = async () => installDates as ReturnType<typeof dates>;
   sdk = h.sdk();
 });
 afterEach(async () => {
@@ -59,11 +72,11 @@ const savedInstall = () => JSON.parse(h.files.files.get(INSTALL_FILE)!);
 const dashboard = (fields: Record<string, unknown>) => {
   h.responses[SETTINGS] = { body: JSON.stringify({ app_id: 'app-1', ...fields }) };
 };
-/** Settings an earlier launch saved. */
-const cached = (fields: Record<string, unknown>) => {
+/** Settings an earlier launch saved, [ageMs] ago. */
+const cached = (fields: Record<string, unknown>, ageMs = 0) => {
   h.files.files.set(
     SETTINGS_FILE,
-    JSON.stringify({ fetched_at: new Date().toISOString(), config: { app_id: 'app-1', cache_seconds: 3600, ...fields } }),
+    JSON.stringify({ fetched_at: new Date(Date.now() - ageMs).toISOString(), config: { app_id: 'app-1', cache_seconds: 3600, ...fields } }),
   );
 };
 /** The install as an earlier launch saved it. Without more it is what a
@@ -76,7 +89,8 @@ const saved = (status: string, fields: Record<string, unknown> = {}) => {
       status,
       install_attempt_id: '8b1e2b0a-7c1d-4f3e-9a2b-1c2d3e4f5a6b',
       attempt: 1,
-      created_at: new Date(Date.now() - 86_400_000).toISOString(),
+      created_at: new Date(Date.now() - DAY).toISOString(),
+      attempted_at: new Date(Date.now() - DAY).toISOString(),
       ...(status === 'tracked' ? { install_id: 'ins_1' } : {}),
       referrer_claimed: true,
       referrer_status: 'not_android',
@@ -90,6 +104,25 @@ const saved = (status: string, fields: Record<string, unknown> = {}) => {
 };
 const replayed = () => {
   h.responses[INSTALLS] = { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-organic')), replayed: true }) };
+};
+const gate = () => {
+  let open = () => {};
+  const wait = new Promise<void>((r) => (open = r));
+  return { wait, open };
+};
+/** Wait for [done], at most 5 seconds. */
+const until = async (done: () => boolean) => {
+  const start = Date.now();
+  while (!done() && Date.now() - start < 5000) await new Promise((r) => setTimeout(r, 5));
+};
+/** The server no longer knows the install, which an event batch tells. */
+const lose = async () => {
+  h.responses['/api/v1/events'] = {
+    body: JSON.stringify({ accepted: 1, duplicates: 0, rejected: [], code: 'install_not_found', action: 'reregister' }),
+  };
+  await sdk.trackEvent('after_restore');
+  await sdk.flush();
+  await h.settle(40);
 };
 
 describe('who decides on the first launch', () => {
@@ -237,17 +270,288 @@ describe('a later launch', () => {
   });
 });
 
-describe('a registration the server had already', () => {
-  it('that an older version sent owes no token', async () => {
+describe('a phone that had the app before', () => {
+  const cases: [string, () => void][] = [
+    ['a registration that failed', () => saved('failed')],
+    ['one that the end of the app cut short', () => saved('pending')],
+    ['one that an older version gave up', () => saved('abandoned')],
+    ['a file that cannot be read', () => h.files.files.set(INSTALL_FILE, '{"v":2')],
+    ['a file of a version that wrote another one', () => h.files.files.set(INSTALL_FILE, '{"v":1}')],
+    ['an update that brings the SDK', () => (installDates = dates({ builtDaysLater: 2 }))],
+    ['such an update after a reinstall', () => (installDates = dates({ builtDaysLater: 2, firstSeen: made - 90 * DAY }))],
+    ['no install dates', () => (installDates = null)],
+    ['no date of the build', () => (installDates = { ...dates(), executableCtime: undefined })],
+  ];
+
+  it.each(cases)('%s: no token by default, now or later', async (_, arrange) => {
+    arrange();
+    await launch();
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(savedInstall().status).toBe('tracked');
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    await close();
+    await launch();
+    expect(claims()).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it.each(cases)('%s: the token when collect names it', async (_, arrange) => {
+    arrange();
+    await launch(named);
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0].asa_token).toBe(TOKEN);
+    expect(savedInstall().asa_claimed).toBe(true);
+  });
+
+  it('a try that fails creates no claim for a later launch', async () => {
     saved('failed');
+    token = null;
+    h.responses[INSTALLS] = { status: 400, body: '{}' };
+    await launch();
+    expect(savedInstall().status).toBe('failed');
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    token = TOKEN;
     replayed();
+    await close();
+    await launch();
+    await close();
+    await launch();
+    expect(claims()).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it('an install the server lost sends none by default', async () => {
+    await launch();
+    h.requests = [];
+    await lose();
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0].recovered_from).toBeTruthy();
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(reads).toBe(1);
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+  });
+
+  it('and the token when collect names it', async () => {
+    await launch(named);
+    h.requests = [];
+    await lose();
+    expect(installs()[0].recovered_from).toBeTruthy();
+    expect(installs()[0].asa_token).toBe(TOKEN);
+  });
+
+  it('a reinstall counts as new', async () => {
+    installDates = dates({ firstSeen: made - 90 * DAY });
+    await launch();
+    expect(installs()[0].install_state).toBe('reinstall');
+    expect(installs()[0].asa_token).toBe(TOKEN);
+  });
+});
+
+describe('the mark of a new install', () => {
+  it('is saved before the request, and a crash keeps it', async () => {
+    const answer = gate();
+    h.answer = async (r) => {
+      if (r.path === INSTALLS) await answer.wait;
+      return undefined;
+    };
+    const done = sdk.initialize(config);
+    await until(() => installs().length === 1);
+    expect(savedInstall().status).toBe('pending');
+    expect(savedInstall().asa_owed).toBe(true);
+    answer.open();
+    await done;
+    // The app is closed there, and opened a day later.
+    h.answer = null;
+    await close();
+    saved('pending', { asa_owed: true });
     await launch();
     expect(installs()[0].asa_token).toBe(TOKEN);
+    expect(installs()[0].attempt).toBe(2);
+  });
+
+  it('goes with the token, in the write that says tracked', async () => {
+    await launch();
+    expect(savedInstall().asa_claimed).toBe(true);
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    // So a collect set that names it later has nothing to send.
+    await close();
+    await launch(named);
+    expect(claims()).toEqual([]);
+  });
+
+  it('goes with it also when a no came before the answer', async () => {
+    const answer = gate();
+    h.answer = async (r) => {
+      if (r.path === INSTALLS) await answer.wait;
+      return undefined;
+    };
+    const done = sdk.initialize(config);
+    await until(() => installs().length === 1);
+    await sdk.setEnabled(false);
+    answer.open();
+    await done;
+    await h.settle();
+    expect(savedInstall().status).toBe('tracked');
+    expect(savedInstall().asa_claimed).toBe(true);
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+  });
+
+  it('goes when the install is accepted with the switch off', async () => {
+    saved('failed', { asa_owed: true });
+    cached({ apple_ads_token: false });
+    await launch();
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    cached({ apple_ads_token: true });
+    await close();
+    await launch();
+    expect(claims()).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it.each([
+    ['without its token', null],
+    ['with its token', TOKEN],
+  ])('stays when a second request %s is answered with the verdict on the first', async (_, first) => {
+    token = first;
+    let posts = 0;
+    h.answer = async (r) => {
+      if (r.path === INSTALLS && ++posts === 1) throw new Error('gone');
+      return undefined;
+    };
+    replayed();
+    await launch();
+    expect(posts).toBe(2);
+    expect(savedInstall()).toMatchObject({ status: 'tracked', asa_owed: true, asa_claimed: false });
+    token = TOKEN;
+    await close();
+    await launch();
+    expect(claims()).toEqual([{ claim_source: 'late_referrer', asa_token: TOKEN }]);
     await close();
     await launch();
     expect(claims()).toEqual([]);
   });
 
+  it('an answer about the install before it does not touch it', async () => {
+    saved('tracked', { asa_owed: true });
+    const answer = gate();
+    h.answer = async (r) => {
+      if (r.path.endsWith('/claim')) await answer.wait;
+      return undefined;
+    };
+    await launch(named);
+    expect(claims()).toHaveLength(1);
+    token = null;
+    await lose();
+    expect(savedInstall().recovered_from).toBeTruthy();
+    answer.open();
+    await h.settle();
+    expect(savedInstall().asa_claimed).toBe(false);
+  });
+});
+
+describe('the switch changes during a try', () => {
+  let refresh: ReturnType<typeof gate>;
+  /** Saved with the switch at [from]; the server says the other thing once
+   *  flip() is called. */
+  const start = (from: boolean) => {
+    cached({ apple_ads_token: from }, DAY);
+    dashboard({ apple_ads_token: !from });
+    refresh = gate();
+    const before = h.answer;
+    h.answer = async (r) => {
+      if (r.path === SETTINGS) await refresh.wait;
+      return before?.(r);
+    };
+  };
+  const flip = async (to: boolean) => {
+    refresh.open();
+    await until(() => h.files.files.get(SETTINGS_FILE)!.includes(`"apple_ads_token":${to}`));
+  };
+  /** Holds the other reads of the try. */
+  const holdDeviceId = () => {
+    const id = gate();
+    h.native.getDeviceId = async () => (await id.wait, 'id');
+    return id;
+  };
+
+  it('off to on: not read, and not claimed later', async () => {
+    start(false);
+    const id = holdDeviceId();
+    const done = sdk.initialize(config);
+    await until(() => h.paths.includes(`GET ${SETTINGS}`));
+    await h.settle();
+    await flip(true);
+    id.open();
+    await done;
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    await close();
+    await launch();
+    expect(claims()).toEqual([]);
+    expect(reads).toBe(0);
+  });
+
+  it('on to off: read, and then not sent', async () => {
+    start(true);
+    const id = holdDeviceId();
+    const done = sdk.initialize(config);
+    await until(() => reads === 1);
+    await flip(false);
+    id.open();
+    await done;
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+    expect(savedInstall().asa_claimed).toBe(false);
+    cached({ apple_ads_token: true });
+    await close();
+    await launch();
+    expect(claims()).toEqual([]);
+  });
+
+  it.each([
+    ['a busy server', { status: 503, body: 'busy' }],
+    [
+      'a refusal of the clock',
+      {
+        status: 401,
+        body: '{"error":{"code":"stale_timestamp"}}',
+        headers: { date: new Date(Date.now() + 3_600_000).toUTCString(), 'x-request-id': 'r' },
+      },
+    ],
+  ])('on to off after %s: the second request has none', async (_, refusal) => {
+    let posts = 0;
+    h.answer = async (r) => {
+      if (r.path !== INSTALLS || ++posts > 1) return undefined;
+      await flip(false);
+      return refusal;
+    };
+    start(true);
+    await launch();
+    expect(installs().map((b) => b.asa_token)).toEqual([TOKEN, undefined]);
+    expect(savedInstall()).toMatchObject({ status: 'tracked', asa_claimed: false });
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+  });
+
+  it('on to off while a late token is read: no claim', async () => {
+    saved('tracked', { asa_owed: true });
+    start(true);
+    const read = gate();
+    hold = read.wait;
+    await sdk.initialize(config);
+    await until(() => reads === 1);
+    await flip(false);
+    read.open();
+    await h.settle();
+    expect(claims()).toEqual([]);
+    expect(savedInstall().asa_owed).toBe(true);
+  });
+});
+
+describe('a registration the server had already', () => {
   it('that this version sent without its token still owes it', async () => {
     token = null;
     h.responses[INSTALLS] = { status: 400, body: '{}' };
@@ -275,33 +579,34 @@ describe('iOS 16.1 to 16.5, where the read resets conversion values', () => {
     expect(installs()[0].asa_token).toBe(TOKEN);
   });
 
-  it.each([['16.1'], ['16.5.1'], [null]])('a later launch on %s does not, until iOS is updated', async (version) => {
-    osVersion = version;
-    saved('tracked', { asa_owed: true });
+  it('without install dates nothing says that it is new', async () => {
+    installDates = null;
     await launch();
     expect(reads).toBe(0);
-    expect(claims()).toEqual([]);
-    osVersion = '16.6';
-    await close();
-    await launch();
-    expect(claims()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('asa_token');
   });
 
+  it.each([['16.1'], ['16.5.1'], [null], ['unknown'], ['16'], ['16.x'], ['17.x']])(
+    'a later launch on %s does not, until iOS is updated',
+    async (version) => {
+      osVersion = version;
+      saved('tracked', { asa_owed: true });
+      await launch();
+      expect(reads).toBe(0);
+      expect(claims()).toEqual([]);
+      osVersion = '16.6';
+      await close();
+      await launch();
+      expect(claims()).toHaveLength(1);
+    },
+  );
+
   it('a later try does not, and the token stays owed', async () => {
-    saved('failed');
+    saved('failed', { asa_owed: true });
     await launch();
     expect(installs()[0]).not.toHaveProperty('asa_token');
     expect(reads).toBe(0);
     expect(savedInstall().asa_owed).toBe(true);
-  });
-
-  it('an app that was there before it had this SDK does not', async () => {
-    const day = 86_400_000;
-    const made = Date.now() - 30 * day;
-    h.native.getInstallDates = async () => ({ documentsCtime: made, libraryCtime: made, executableCtime: made + 29 * day });
-    await launch();
-    expect(installs()[0].install_state).toBe('update');
-    expect(reads).toBe(0);
   });
 
   it('a collect set that names it reads it as before', async () => {

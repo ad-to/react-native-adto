@@ -6,7 +6,8 @@
  * counts as one that does.
  */
 export function attributionTokenResetsConversionValues(osVersion: string | null): boolean {
-  if (osVersion == null) return true;
-  const m = /^(\d+)\.(\d+)/.exec(osVersion);
-  return m != null && m[1] === '16' && Number(m[2]) >= 1 && Number(m[2]) < 6;
+  const m = /^(\d+)(?:\.(\d+))?(?:\.\d+)*$/.exec(osVersion?.trim() ?? '');
+  if (!m) return true;
+  if (m[1] !== '16') return false;
+  return m[2] == null || (Number(m[2]) >= 1 && Number(m[2]) < 6);
 }

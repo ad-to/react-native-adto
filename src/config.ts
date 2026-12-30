@@ -16,10 +16,14 @@ export type AdtoCollection =
   | 'oemReferrers'
   /** The Apple Ads attribution token (AdServices, iOS 14.3+), which tells
    *  which Apple Ads campaign brought the install. On by default on iPhone, off
-   *  with the dashboard's Apple Ads switch or a `collect` set without it. No
-   *  IDFA, no prompt. Apple: Advertising Data, linked to the user, used for
-   *  analytics and developer advertising, not for tracking. Android has no
-   *  such token. */
+   *  with the dashboard's Apple Ads switch or a `collect` set without it. The
+   *  switch takes effect once the SDK receives the setting; before then a
+   *  token may be sent, which the server discards when the switch is off. To
+   *  prevent it even on the first launch, pass a `collect` set without this.
+   *  By default only a new install sends it; a phone that had the app before
+   *  does so only when `collect` names it. No IDFA, no prompt. Apple:
+   *  Advertising Data, linked to the user, used for analytics and developer
+   *  advertising, not for tracking. Android has no such token. */
   | 'appleSearchAdsToken'
   /** The advertising id, through `AdtoConfig.advertisingIdProvider`. */
   | 'adId';
@@ -59,7 +63,8 @@ export type AdtoConfig = {
   /** What this build collects; see AdtoCollection. Unset: the device tier,
    *  the Apple Ads token, the pasteboard and OEM referrers as set on the
    *  dashboard (else the token on, the pasteboard on iOS only, OEM referrers
-   *  on), the advertising id only with a provider. */
+   *  on), the advertising id only with a provider. A set counts from the first
+   *  launch on, when the SDK may not have the dashboard's settings yet. */
   collect?: AdtoCollection[];
   /** Reads the advertising id (IDFA after ATT, GAID), for apps that want it
    *  attributed; the SDK itself never reads it. */

@@ -21,11 +21,12 @@ import { uuidV4 } from './uuid';
  *    acknowledged it;
  *  - `referrer_sent`: the server has a referrer from this install. A referrer
  *    whose status is not final is sent only while it has none;
- *  - `asa_owed`: this install was registered while the Apple Ads token was
- *    wanted but not ready. Only then does a later launch claim one that is on
- *    by default. A file without it owes none, so installs that an older
- *    version registered, when the token was off by default, send none after
- *    the update.
+ *  - `asa_owed`: a new install whose Apple Ads token the server is not known
+ *    to have. Without an app that names the token in `collect`, only such an
+ *    install sends it. Written once, in the write that starts the first try of
+ *    a new iOS install (begin()), kept over tries and launches, and settled when
+ *    the registration ends. Nothing else makes it, so a file of an older
+ *    version, an update and an install the server lost never have it.
  */
 export type InstallStatus = 'pending' | 'tracked' | 'failed' | 'abandoned';
 
@@ -47,8 +48,8 @@ export type InstallState = {
    *  referrer. False in a file written without it. */
   referrerSent: boolean;
   asaClaimed: boolean;
-  /** A try of this SDK registered (or tried to register) the install without
-   *  the Apple Ads token, which it wanted. False in a file written without it. */
+  /** This SDK saw the install begin, and the server is not known to have its
+   *  Apple Ads token. False in a file written without it. */
   asaOwed: boolean;
   /** The install id the server lost; this registration replaces it. */
   recoveredFrom: string | null;
@@ -141,6 +142,9 @@ export function installStateFromJson(j: unknown): InstallState | null {
 
 export class InstallStateStore {
   private state: InstallState | null = null;
+  /** load() found a file that it could not read: a sign of an install that
+   *  was here before. */
+  private unreadable = false;
 
   constructor(private readonly files: StateFiles) {}
 
@@ -156,23 +160,31 @@ export class InstallStateStore {
    * repeated POST is harmless, a skipped install is a lost attribution.
    */
   async load(packageFirstInstallTs?: number | null): Promise<InstallState | null> {
+    this.unreadable = false;
     try {
       const raw = await this.files.read(INSTALL_FILE);
       if (raw == null) return (this.state = null);
       const s = installStateFromJson(JSON.parse(raw));
-      if (!s) return (this.state = null);
+      if (!s) {
+        this.unreadable = true;
+        return (this.state = null);
+      }
       if (packageFirstInstallTs != null && s.packageFirstInstallTs != null && s.packageFirstInstallTs !== packageFirstInstallTs) {
         await this.files.remove(INSTALL_FILE).catch(() => false);
         return (this.state = null);
       }
       return (this.state = s);
     } catch {
+      this.unreadable = true;
       return (this.state = null);
     }
   }
 
-  /** Decide what this launch does, and claim the attempt (`pending`) when it should run. */
-  async begin(packageFirstInstallTs?: number | null, now: Date = new Date()): Promise<InstallDecision> {
+  /** Decide what this launch does, and claim the attempt (`pending`) when it
+   *  should run. [isNewIosInstall]: the phone shows that the app is new on it
+   *  (installClassifier.ts); with no saved registration either, the install gets
+   *  its `asa_owed` in this same write, so no crash can lose it. */
+  async begin(packageFirstInstallTs?: number | null, now: Date = new Date(), isNewIosInstall = false): Promise<InstallDecision> {
     const existing = await this.load(packageFirstInstallTs);
     if (!existing) {
       const fresh: InstallState = {
@@ -191,7 +203,7 @@ export class InstallStateStore {
         referrerLaunches: 0,
         referrerSent: false,
         asaClaimed: false,
-        asaOwed: false,
+        asaOwed: isNewIosInstall && !this.unreadable,
         recoveredFrom: null,
         pluginVersion: SDK_VERSION,
       };
@@ -238,7 +250,7 @@ export class InstallStateStore {
       referrerStatus: existing?.referrerStatus ?? null,
       referrerLaunches: 0,
       referrerSent: false,
-      asaClaimed: existing?.asaClaimed ?? false,
+      asaClaimed: false,
       asaOwed: false,
       recoveredFrom: lostInstallId,
       pluginVersion: SDK_VERSION,
@@ -258,8 +270,18 @@ export class InstallStateStore {
     return { kind: 'start', state: next };
   }
 
+  /** The server accepted the install. [asaClaimed]: with its Apple Ads token.
+   *  [asaOpen]: without it, or it is not known, and the token was wanted; a
+   *  new install then still owes it. */
   async markTracked(
-    input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null; referrerSent?: boolean; asaOwed?: boolean },
+    input: {
+      installId: string | null;
+      referrerClaimed: boolean;
+      referrerStatus: string | null;
+      referrerSent?: boolean;
+      asaClaimed?: boolean;
+      asaOpen?: boolean;
+    },
     now: Date = new Date(),
   ) {
     const s = this.state;
@@ -272,7 +294,8 @@ export class InstallStateStore {
       referrerClaimed: input.referrerClaimed,
       referrerStatus: input.referrerStatus ?? s.referrerStatus,
       referrerSent: input.referrerSent ?? false,
-      asaOwed: input.asaOwed ?? false,
+      asaClaimed: s.asaClaimed || (input.asaClaimed ?? false),
+      asaOwed: s.asaOwed && (input.asaOpen ?? false),
       lastError: null,
     };
     await this.persist(next);
@@ -321,20 +344,12 @@ export class InstallStateStore {
     return next;
   }
 
-  /** This try goes without the Apple Ads token it wanted. Written before the
-   *  request, whose answer may never come. */
-  async markAsaOwed() {
+  /** The server has the Apple Ads token of the registration
+   *  [installAttemptId], or no longer knows that install. Nothing changes when
+   *  another registration has taken its place since. */
+  async markAsaClaimed(installAttemptId: string) {
     const s = this.state;
-    if (!s || s.asaOwed) return s;
-    const next: InstallState = { ...s, asaOwed: true };
-    await this.persist(next);
-    return next;
-  }
-
-  /** The server has the Apple Ads token, or no longer knows the install. */
-  async markAsaClaimed() {
-    const s = this.state;
-    if (!s) return null;
+    if (!s || s.installAttemptId !== installAttemptId) return s;
     const next: InstallState = { ...s, asaClaimed: true, asaOwed: false };
     await this.persist(next);
     return next;

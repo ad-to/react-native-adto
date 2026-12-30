@@ -36,7 +36,7 @@ import {
 import { attributionTokenResetsConversionValues } from './internal/attributionToken';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
-import { classifyInstallState } from './internal/installClassifier';
+import { classifyInstallState, isNewIosInstall } from './internal/installClassifier';
 import { installFailureReason, isTransientInstallFailure, isTransportFailure, previousErrorForWire } from './internal/installFailure';
 import { type InstallState, InstallStateStore, MAX_AGE_MS, MAX_REFERRER_LAUNCHES, PENDING_CLAIM_TTL_MS } from './internal/installState';
 import { isSensitiveUrl } from './internal/linkFilter';
@@ -830,20 +830,24 @@ export class AdtoSdk {
     timeoutMs: number,
     failure: string,
     stillWanted?: () => boolean,
+    /** The body for a send after a clock refusal; else the same again. */
+    remake?: () => string,
   ): Promise<Answer> {
     const signed = 'x-adto-signature' in headers;
     if (!signed || path === '/api/v1/events') return this.sendOnce(method, path, rawBody, headers, timeoutMs, failure);
     return sendSigned(
       this.serverClock,
-      (attempt, left) =>
-        this.sendOnce(
+      (attempt, left) => {
+        const raw = attempt > 0 && remake ? remake() : rawBody;
+        return this.sendOnce(
           method,
           path,
-          rawBody,
-          attempt === 0 ? headers : { ...headers, ...sdkSignatureHeaders(this.config!.apiKey, rawBody ?? '', this.serverClock.now()) },
+          raw,
+          attempt === 0 ? headers : { ...headers, ...sdkSignatureHeaders(this.config!.apiKey, raw ?? '', this.serverClock.now()) },
           left,
           failure,
-        ),
+        );
+      },
       { timeoutMs, stillWanted },
     );
   }
@@ -898,7 +902,8 @@ export class AdtoSdk {
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     opts: {
-      body?: Json;
+      /** A function is asked again for a send after a clock refusal. */
+      body?: Json | (() => Json);
       expect?: number;
       orStatus?: number;
       auth?: boolean;
@@ -910,7 +915,9 @@ export class AdtoSdk {
     },
   ): Promise<unknown> {
     this.ensureInitialized();
-    const raw = opts.body == null ? '' : JSON.stringify(opts.body);
+    const body = opts.body;
+    const remake = typeof body === 'function' ? () => JSON.stringify((body as () => Json)()) : undefined;
+    const raw = remake ? remake() : body == null ? '' : JSON.stringify(body);
     const auth = opts.auth ?? true;
     const headers = auth ? this.authHeaders(raw, opts.body != null) : opts.body != null ? { 'Content-Type': 'application/json' } : {};
     const res = await this.send(
@@ -921,6 +928,7 @@ export class AdtoSdk {
       opts.timeoutMs ?? HTTP_TIMEOUT_MS,
       opts.failure,
       opts.stillWanted,
+      remake,
     );
     const text = res.text;
     if (res.status === (opts.expect ?? 200) || (opts.orStatus != null && res.status === opts.orStatus)) {
@@ -1507,7 +1515,11 @@ export class AdtoSdk {
       // restored backup.
       const pkg = this.isAndroid ? await guard(() => native.packageInstallInfo()) : null;
       const dates = this.isIOS ? await guard(() => native.installDates()) : null;
-      const decision = await this.installState.begin(pkg?.firstInstallTime ?? dates?.documentsCtime ?? null, new Date(this.deps.now()));
+      const decision = await this.installState.begin(
+        pkg?.firstInstallTime ?? dates?.documentsCtime ?? null,
+        new Date(this.deps.now()),
+        isNewIosInstall(dates),
+      );
       switch (decision.kind) {
         case 'alreadyTracked':
           this.lastInstallId ??= decision.state.installId ?? this.sdkState.installId;
@@ -1555,9 +1567,9 @@ export class AdtoSdk {
             // A replayed verdict is the first try's: the server did not read
             // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
-            // What that earlier try lacked counts for the Apple Ads token too:
-            // nothing when an older version made it.
-            asaOwed: response.replayed ? state.asaOwed : outcome.asaMissing,
+            // Nor whether the first try's had the Apple Ads token.
+            asaClaimed: outcome.asa.sent && !response.replayed,
+            asaOpen: outcome.asa.wanted && (response.replayed || !outcome.asa.sent),
           },
           new Date(this.deps.now()),
         );
@@ -1609,17 +1621,22 @@ export class AdtoSdk {
   }
 
   /**
-   * The Apple Ads token when it is wanted and ready in time, else null.
-   * [late] is every read but the one a new install's first try makes. On the
-   * iOS versions where a read resets the conversion values that the app or
-   * another SDK has set by then, a late one needs an app that names the token
-   * in `collect`.
+   * The Apple Ads token when it is ready in time, else null. Only for a try
+   * or a launch that wants it (wantsAppleAdsToken).
+   *
+   * An app that names the token in `collect` gets it for every install. By
+   * default it is only for a [state] with `asaOwed`: a phone that had the app
+   * before sends nothing. And on the iOS versions where a read resets the
+   * conversion values that the app or another SDK has set by then, only the
+   * first try of such an install reads it.
    */
-  private async readAppleAdsToken(config: ResolvedConfig, late: boolean): Promise<string | null> {
-    if (!this.wantsAppleAdsToken(config)) return null;
-    if (late && appleSearchAdsTokenSetting(config) == null) {
-      const generation = this.consentGeneration;
-      if (attributionTokenResetsConversionValues((await this.hardware()).osVersion) || !this.canSend(generation)) return null;
+  private async readAppleAdsToken(config: ResolvedConfig, state: InstallState): Promise<string | null> {
+    if (appleSearchAdsTokenSetting(config) == null) {
+      if (!state.asaOwed) return null;
+      if (state.status !== 'pending' || state.attempt > 1) {
+        const generation = this.consentGeneration;
+        if (attributionTokenResetsConversionValues((await this.hardware()).osVersion) || !this.canSend(generation)) return null;
+      }
     }
     return guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
   }
@@ -1709,18 +1726,10 @@ export class AdtoSdk {
       : (this.clipboardRead ??= this.readClipboardAdtoUrl(generation));
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
-    // Client classification: an `update` is an existing user, never fingerprinted.
-    const classify = (app: AppInfo | null) =>
-      classifyInstallState({
-        isAndroid: this.isAndroid,
-        firstInstallTs: pkg?.firstInstallTime ?? app?.installTime ?? null,
-        lastUpdateTs: pkg?.lastUpdateTime ?? app?.updateTime ?? null,
-        keychainFirstInstallTs: dates?.keychainFirstInstall ?? null,
-        documentsCtimeTs: dates?.documentsCtime ?? null,
-        executableCtimeTs: dates?.executableCtime ?? null,
-        libraryCtimeTs: dates?.libraryCtime ?? null,
-      });
-    const asaP = this.readAppleAdsToken(config, state.attempt > 1 || state.recoveredFrom != null || classify(null) === 'update');
+    // Decided once for the try: a refresh of the settings meanwhile can take
+    // the token away (below), never ask for one that was not read.
+    const wantsAsa = this.wantsAppleAdsToken(config);
+    const asaP = wantsAsa ? this.readAppleAdsToken(config, state) : Promise.resolve(null);
 
     const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken] = await Promise.all([
       appInfoP,
@@ -1740,11 +1749,21 @@ export class AdtoSdk {
     const referrer = referrerRead.result;
     this.log(`Install referrer: ${referrer.status}${referrer.store ? ` (${referrer.store})` : ''}`);
 
-    const installState = classify(appInfo);
+    // Client classification: an `update` is an existing user, never fingerprinted.
+    const installState = classifyInstallState({
+      isAndroid: this.isAndroid,
+      firstInstallTs: pkg?.firstInstallTime ?? appInfo?.installTime ?? null,
+      lastUpdateTs: pkg?.lastUpdateTime ?? appInfo?.updateTime ?? null,
+      keychainFirstInstallTs: dates?.keychainFirstInstall ?? null,
+      documentsCtimeTs: dates?.documentsCtime ?? null,
+      executableCtimeTs: dates?.executableCtime ?? null,
+      libraryCtimeTs: dates?.libraryCtime ?? null,
+    });
     const firstInstallTs = this.isAndroid
       ? (pkg?.firstInstallTime ?? appInfo?.installTime ?? null)
       : (dates?.keychainFirstInstall ?? dates?.documentsCtime ?? appInfo?.installTime ?? null);
 
+    const asa = { wanted: wantsAsa, sent: false };
     const buildBody = (): Json => {
       const b: Json = {};
       const put = (k: string, v: unknown) => {
@@ -1823,14 +1842,14 @@ export class AdtoSdk {
       // A recovery is a reinstall from the server's point of view.
       put('install_state', state.recoveredFrom ? 'reinstall' : installState);
       put('first_install_ts', firstInstallTs);
-      put('asa_token', asaToken);
+      // As this body says: the last one made is the one the server answered.
+      asa.wanted = wantsAsa && this.wantsAppleAdsToken(config);
+      asa.sent = asa.wanted && !!asaToken;
+      put('asa_token', asa.wanted ? asaToken : null);
       put('ad_id', adId && !adId.limited ? adId.id : null);
       put('ad_tracking_limited', adId ? (adId.limited ?? false) : null);
       return b;
     };
-
-    const asaMissing = !asaToken && this.wantsAppleAdsToken(config);
-    if (asaMissing) await this.installState.markAsaOwed();
 
     const response = await this.postInstallWithRetry(buildBody, generation);
     return {
@@ -1839,7 +1858,7 @@ export class AdtoSdk {
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
-      asaMissing,
+      asa,
     };
   }
 
@@ -1852,7 +1871,7 @@ export class AdtoSdk {
       if (!this.canSend(generation)) throw AdtoError.configuration('Collection was turned off during the install registration');
       try {
         const json = await this.api('POST', '/api/v1/app-installs', {
-          body: body(),
+          body,
           failure: 'Failed to log app install',
           timeoutMs: INSTALL_POST_TIMEOUT_MS,
           stillWanted: () => this.canSend(generation),
@@ -1878,13 +1897,14 @@ export class AdtoSdk {
   /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
    *  after the registration. An upgraded verdict is emitted again. Null on
    *  404 (nothing left to upgrade). */
-  private async claim(installId: string, body: Json): Promise<AdtoAppInstallResponse | null> {
+  private async claim(installId: string, body: Json, stillOpen: () => boolean = () => true): Promise<AdtoAppInstallResponse | null> {
+    const stillCollecting = this.stillCollecting();
     try {
       const json = await this.api('POST', `/api/v1/app-installs/${encodeURIComponent(installId)}/claim`, {
         body,
         failure: 'Failed to claim install signal',
         timeoutMs: INSTALL_POST_TIMEOUT_MS,
-        stillWanted: this.stillCollecting(),
+        stillWanted: () => stillCollecting() && stillOpen(),
       });
       const verdict = parseInstallResponse(json as Json);
       this.log(`Install claim (${String(body.claim_source)}): ${verdict.claim} ${verdict.claimReason ?? ''}`);
@@ -2006,16 +2026,16 @@ export class AdtoSdk {
         await this.claimReferrer(read.result, generation);
         if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
       }
-      // An app that names the token claims it until the server has it. When it
-      // is on by default, only for an install that was registered without the
-      // one it wanted: the installs from before that default stay as they are.
-      const asaOpen = appleSearchAdsTokenSetting(config) == null ? state.asaOwed : !state.asaClaimed;
-      if (asaOpen) {
-        const token = await this.readAppleAdsToken(config, true);
-        if (token && this.canSend(generation)) {
+      // An app that names the token claims it until the server has it. By
+      // default only a new install that still owes it does (readAppleAdsToken).
+      if (!state.asaClaimed && this.wantsAppleAdsToken(config)) {
+        const token = await this.readAppleAdsToken(config, state);
+        // The switch may be off by now, or the install another one.
+        const stillOpen = () => this.wantsAppleAdsToken(config) && this.installState.current?.installAttemptId === state.installAttemptId;
+        if (token && this.canSend(generation) && stillOpen()) {
           try {
-            await this.claim(installId, { claim_source: 'late_referrer', asa_token: token });
-            await this.installState.markAsaClaimed();
+            await this.claim(installId, { claim_source: 'late_referrer', asa_token: token }, stillOpen);
+            await this.installState.markAsaClaimed(state.installAttemptId);
           } catch (e) {
             this.log(`AdServices token claim failed, will retry next launch: ${String(e)}`);
           }
