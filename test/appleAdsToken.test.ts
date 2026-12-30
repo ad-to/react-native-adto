@@ -531,7 +531,7 @@ describe('an answer from something in between', () => {
 
   it('a 404 settles a late token only when the server sent it', async () => {
     saved('tracked', { asa_owed: true });
-    let headers: Record<string, string> = {};
+    let headers = { 'x-request-id': '' };
     h.answer = async (r) => (r.path.endsWith('/claim') ? { status: 404, body: 'not here', headers } : undefined);
     await launch();
     expect(claims()).toHaveLength(1);
