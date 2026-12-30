@@ -46,6 +46,38 @@ describe('the install sentinel', () => {
     expect(fresh.state.attempt).toBe(1);
   });
 
+  it('a try that could not be saved goes on in this process, without the mark of a new install', async () => {
+    const files = memoryFiles();
+    const { write } = files;
+    // Both ways the native module can fail.
+    for (const failing of [async () => false, () => Promise.reject(new Error('disk full'))]) {
+      files.files.clear();
+      files.write = failing;
+      const store = new InstallStateStore(files);
+      const first = await store.begin(111, new Date(), true);
+      expect(first).toMatchObject({ kind: 'start', state: { attempt: 1, asaOwed: false } });
+      await store.markFailed('timeout');
+      const second = await store.begin(111, new Date(), true);
+      expect(second).toMatchObject({
+        kind: 'start',
+        state: { installAttemptId: first.state.installAttemptId, attempt: 2, lastError: 'timeout', asaOwed: false },
+      });
+      files.write = write;
+      await store.markTracked({ installId: 'inst-1', referrerClaimed: true, referrerStatus: 'ok' });
+      expect((await new InstallStateStore(files).begin(111)).kind).toBe('alreadyTracked');
+    }
+  });
+
+  it('a saved try gives way to what was saved since', async () => {
+    const files = memoryFiles();
+    const store = new InstallStateStore(files);
+    await store.begin(111);
+    await store.markFailed('timeout');
+    const json = JSON.parse(files.files.get(INSTALL_FILE)!);
+    files.files.set(INSTALL_FILE, JSON.stringify({ ...json, status: 'tracked', install_id: 'inst-1' }));
+    expect(await store.begin(111)).toMatchObject({ kind: 'alreadyTracked', state: { installId: 'inst-1' } });
+  });
+
   it('a claim younger than the claim window is in flight; an older one never finished, and its retry says so', async () => {
     const files = memoryFiles();
     const t0 = Date.UTC(2026, 9, 12, 10, 0);
@@ -91,6 +123,48 @@ describe('the install sentinel', () => {
         plugin_version: '1.0.0',
       }),
     });
+
+  it('asa_owed is made only by the first try of a new install, and ends with the token', async () => {
+    const files = memoryFiles();
+    const reopened = async () => {
+      const store = new InstallStateStore(files);
+      await store.load();
+      return store;
+    };
+    const tracked = { installId: 'i', referrerClaimed: true, referrerStatus: 'not_android' };
+
+    // Not by a later try, whatever the phone says then.
+    let store = new InstallStateStore(files);
+    await store.begin(1);
+    await store.markFailed('timeout');
+    await store.begin(1, new Date(), true);
+    await store.markTracked({ ...tracked, asaOpen: true });
+    expect((await reopened()).current).toMatchObject({ asaOwed: false });
+
+    await files.remove(INSTALL_FILE);
+    store = new InstallStateStore(files);
+    const first = await store.begin(1, new Date(), true);
+    expect((await reopened()).current).toMatchObject({ status: 'pending', asaOwed: true });
+    await store.markFailed('timeout');
+    await store.begin(1);
+    await store.markTracked({ ...tracked, asaOpen: true });
+    // An answer about another registration says nothing about this one.
+    await store.markAsaClaimed('another');
+    expect((await reopened()).current).toMatchObject({ asaOwed: true, asaClaimed: false });
+    await store.markAsaClaimed(first.state.installAttemptId);
+    expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed: true });
+    await store.beginRecovery('i');
+    expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed: false });
+
+    for (const asaClaimed of [true, false]) {
+      await files.remove(INSTALL_FILE);
+      store = new InstallStateStore(files);
+      await store.begin(1, new Date(), true);
+      await store.markTracked({ ...tracked, asaClaimed });
+      expect((await reopened()).current).toMatchObject({ asaOwed: false, asaClaimed });
+    }
+  });
+
   const DAY = 24 * 3_600_000;
 
   it('an install an older SDK gave up on after ten tries is retried while it is younger than 14 days', async () => {
@@ -217,6 +291,7 @@ describe('the SDK settings cache', () => {
         appId: 'a',
         fbAppId: null,
         oemStoreReferrers: true,
+        appleAdsToken: false,
         readClipboardOnInstall: null,
         iosTapToStore: false,
         iosAppScheme: null,
@@ -232,6 +307,7 @@ describe('the SDK settings cache', () => {
     );
     const again = new SdkConfigStore(files);
     expect((await again.load())?.username).toBe('acme');
+    expect(again.config?.appleAdsToken).toBe(false);
     expect(again.isFresh(59_000)).toBe(true);
     expect(again.isFresh(61_000)).toBe(false);
   });

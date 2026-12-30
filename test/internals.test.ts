@@ -1,6 +1,6 @@
 import { deviceReadTimeoutMs } from '../src/internal/deviceReads';
 import { deviceLanguage, iosTextSize, reactNativeEnvironment, timezoneOffset, utcOffsetMinutes } from '../src/internal/environment';
-import { classifyInstallState } from '../src/internal/installClassifier';
+import { classifyInstallState, isNewIosInstall } from '../src/internal/installClassifier';
 import { LinkDeduper } from '../src/internal/linkDeduper';
 import { isSensitiveUrl } from '../src/internal/linkFilter';
 import { PasteboardGate } from '../src/internal/pasteboardGate';
@@ -110,6 +110,21 @@ describe('install classification', () => {
     expect(classifyInstallState({ isAndroid: false, executableCtimeTs: 1000, libraryCtimeTs: 0 })).toBe('install');
     expect(classifyInstallState({ isAndroid: false, documentsCtimeTs: 5 })).toBe('install');
     expect(classifyInstallState({ isAndroid: false })).toBeNull();
+  });
+  it('a new iOS install needs the dates of the build and Library, and a build that is not newer than either folder by more than a day', () => {
+    const t0 = 1_700_000_000_000;
+    expect(isNewIosInstall({ executableCtime: t0 - 30 * day, libraryCtime: t0 })).toBe(true);
+    expect(isNewIosInstall({ executableCtime: t0 + day, libraryCtime: t0 })).toBe(true);
+    expect(isNewIosInstall({ executableCtime: t0 + day + 1, libraryCtime: t0 })).toBe(false);
+    expect(isNewIosInstall({ executableCtime: null, libraryCtime: t0 })).toBe(false);
+    expect(isNewIosInstall({ executableCtime: t0, libraryCtime: null })).toBe(false);
+    expect(isNewIosInstall(null)).toBe(false);
+    // Documents is from before the build: the app was here, whatever Library says.
+    expect(isNewIosInstall({ executableCtime: t0, libraryCtime: t0, documentsCtime: t0 - day })).toBe(true);
+    expect(isNewIosInstall({ executableCtime: t0, libraryCtime: t0, documentsCtime: t0 - day - 1 })).toBe(false);
+    expect(isNewIosInstall({ executableCtime: t0 + day + 1, libraryCtime: t0, documentsCtime: t0 + day })).toBe(false);
+    expect(isNewIosInstall({ executableCtime: t0, libraryCtime: t0, documentsCtime: null })).toBe(true);
+    expect(isNewIosInstall({ executableCtime: t0, libraryCtime: null, documentsCtime: t0 })).toBe(false);
   });
 });
 

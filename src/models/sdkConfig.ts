@@ -14,6 +14,9 @@ export type AdtoSdkConfig = {
   fbAppId: string | null;
   /** Whether to read the Huawei, Samsung, Xiaomi and vivo store referrers. */
   oemStoreReferrers: boolean;
+  /** Whether to read the Apple Ads attribution token (iOS): the dashboard's
+   *  Apple Ads switch. True when the server does not say. */
+  appleAdsToken: boolean;
   /** The first-launch pasteboard read; null leaves it to the platform default. */
   readClipboardOnInstall: boolean | null;
   iosTapToStore: boolean;
@@ -35,6 +38,7 @@ export function parseSdkConfig(j: Json): AdtoSdkConfig {
     appId: str(j, 'app_id') ?? '',
     fbAppId: str(j, 'fb_app_id'),
     oemStoreReferrers: bool(j, 'oem_store_referrers') ?? true,
+    appleAdsToken: bool(j, 'apple_ads_token') ?? true,
     readClipboardOnInstall: bool(j, 'read_clipboard_on_install'),
     iosTapToStore: bool(j, 'ios_tap_to_store') ?? false,
     iosAppScheme: str(j, 'ios_app_scheme'),
@@ -53,6 +57,7 @@ export function sdkConfigToJson(c: AdtoSdkConfig): Json {
     app_id: c.appId,
     fb_app_id: c.fbAppId,
     oem_store_referrers: c.oemStoreReferrers,
+    apple_ads_token: c.appleAdsToken,
     read_clipboard_on_install: c.readClipboardOnInstall,
     ios_tap_to_store: c.iosTapToStore,
     ios_app_scheme: c.iosAppScheme,

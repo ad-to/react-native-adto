@@ -20,7 +20,13 @@ import { uuidV4 } from './uuid';
  *    re-read on later launches, and marked claimed only once the server
  *    acknowledged it;
  *  - `referrer_sent`: the server has a referrer from this install. A referrer
- *    whose status is not final is sent only while it has none.
+ *    whose status is not final is sent only while it has none;
+ *  - `asa_owed`: a new install whose Apple Ads token the server is not known
+ *    to have. Without an app that names the token in `collect`, only such an
+ *    install sends it. Written once, in the write that starts the first try of
+ *    a new iOS install (begin()), kept over tries and launches, and settled when
+ *    the registration ends. Nothing else makes it, so a file of an older
+ *    version, an update and an install the server lost never have it.
  */
 export type InstallStatus = 'pending' | 'tracked' | 'failed' | 'abandoned';
 
@@ -42,6 +48,9 @@ export type InstallState = {
    *  referrer. False in a file written without it. */
   referrerSent: boolean;
   asaClaimed: boolean;
+  /** This SDK saw the install begin, and the server is not known to have its
+   *  Apple Ads token. False in a file written without it. */
+  asaOwed: boolean;
   /** The install id the server lost; this registration replaces it. */
   recoveredFrom: string | null;
   pluginVersion: string;
@@ -88,6 +97,7 @@ function toJson(s: InstallState): Record<string, unknown> {
   out.referrer_launches = s.referrerLaunches;
   out.referrer_sent = s.referrerSent;
   out.asa_claimed = s.asaClaimed;
+  if (s.asaOwed) out.asa_owed = true;
   if (s.recoveredFrom != null) out.recovered_from = s.recoveredFrom;
   out.plugin_version = s.pluginVersion;
   return out;
@@ -124,6 +134,7 @@ export function installStateFromJson(j: unknown): InstallState | null {
     referrerLaunches: num(o.referrer_launches) ?? 0,
     referrerSent: o.referrer_sent === true,
     asaClaimed: o.asa_claimed === true,
+    asaOwed: o.asa_owed === true,
     recoveredFrom: typeof o.recovered_from === 'string' ? o.recovered_from : null,
     pluginVersion: typeof o.plugin_version === 'string' ? o.plugin_version : SDK_VERSION,
   };
@@ -131,6 +142,11 @@ export function installStateFromJson(j: unknown): InstallState | null {
 
 export class InstallStateStore {
   private state: InstallState | null = null;
+  /** load() found a file that it could not read: a sign of an install that
+   *  was here before. */
+  private unreadable = false;
+  /** The last write failed, so the file is older than [current]. */
+  private unsaved = false;
 
   constructor(private readonly files: StateFiles) {}
 
@@ -146,26 +162,44 @@ export class InstallStateStore {
    * repeated POST is harmless, a skipped install is a lost attribution.
    */
   async load(packageFirstInstallTs?: number | null): Promise<InstallState | null> {
+    this.unreadable = false;
+    this.unsaved = false;
     try {
       const raw = await this.files.read(INSTALL_FILE);
       if (raw == null) return (this.state = null);
       const s = installStateFromJson(JSON.parse(raw));
-      if (!s) return (this.state = null);
+      if (!s) {
+        this.unreadable = true;
+        return (this.state = null);
+      }
       if (packageFirstInstallTs != null && s.packageFirstInstallTs != null && s.packageFirstInstallTs !== packageFirstInstallTs) {
         await this.files.remove(INSTALL_FILE).catch(() => false);
         return (this.state = null);
       }
       return (this.state = s);
     } catch {
+      this.unreadable = true;
       return (this.state = null);
     }
   }
 
-  /** Decide what this launch does, and claim the attempt (`pending`) when it should run. */
-  async begin(packageFirstInstallTs?: number | null, now: Date = new Date()): Promise<InstallDecision> {
-    const existing = await this.load(packageFirstInstallTs);
+  /** Decide what this launch does, and claim the attempt (`pending`) when it
+   *  should run. [isNewIosInstall]: the phone shows that the app is new on it
+   *  (installClassifier.ts); with no saved registration either, the install gets
+   *  its `asa_owed` in this same write, so no crash can lose it, and none when
+   *  that write fails. */
+  async begin(packageFirstInstallTs?: number | null, now: Date = new Date(), isNewIosInstall = false): Promise<InstallDecision> {
+    // What this process could not save counts more than the older file. What it
+    // did save may have changed there since.
+    const last = this.state;
+    const existing =
+      this.unsaved &&
+      last &&
+      (packageFirstInstallTs == null || last.packageFirstInstallTs == null || last.packageFirstInstallTs === packageFirstInstallTs)
+        ? last
+        : await this.load(packageFirstInstallTs);
     if (!existing) {
-      const fresh: InstallState = {
+      let fresh: InstallState = {
         status: 'pending',
         installAttemptId: uuidV4(),
         attempt: 1,
@@ -181,10 +215,16 @@ export class InstallStateStore {
         referrerLaunches: 0,
         referrerSent: false,
         asaClaimed: false,
+        asaOwed: isNewIosInstall && !this.unreadable,
         recoveredFrom: null,
         pluginVersion: SDK_VERSION,
       };
-      await this.persist(fresh);
+      // The next launch must know of this try before it reads the token by
+      // default: on some iOS versions only the first one may (Adto.ts).
+      if (!(await this.persist(fresh)) && fresh.asaOwed) {
+        fresh = { ...fresh, asaOwed: false };
+        this.state = fresh;
+      }
       return { kind: 'start', state: fresh };
     }
     switch (existing.status) {
@@ -227,7 +267,8 @@ export class InstallStateStore {
       referrerStatus: existing?.referrerStatus ?? null,
       referrerLaunches: 0,
       referrerSent: false,
-      asaClaimed: existing?.asaClaimed ?? false,
+      asaClaimed: false,
+      asaOwed: false,
       recoveredFrom: lostInstallId,
       pluginVersion: SDK_VERSION,
     });
@@ -246,8 +287,18 @@ export class InstallStateStore {
     return { kind: 'start', state: next };
   }
 
+  /** The server accepted the install. [asaClaimed]: with its Apple Ads token.
+   *  [asaOpen]: without it, or it is not known, and the token was wanted; a
+   *  new install then still owes it. */
   async markTracked(
-    input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null; referrerSent?: boolean },
+    input: {
+      installId: string | null;
+      referrerClaimed: boolean;
+      referrerStatus: string | null;
+      referrerSent?: boolean;
+      asaClaimed?: boolean;
+      asaOpen?: boolean;
+    },
     now: Date = new Date(),
   ) {
     const s = this.state;
@@ -260,6 +311,8 @@ export class InstallStateStore {
       referrerClaimed: input.referrerClaimed,
       referrerStatus: input.referrerStatus ?? s.referrerStatus,
       referrerSent: input.referrerSent ?? false,
+      asaClaimed: s.asaClaimed || (input.asaClaimed ?? false),
+      asaOwed: s.asaOwed && (input.asaOpen ?? false),
       lastError: null,
     };
     await this.persist(next);
@@ -308,20 +361,26 @@ export class InstallStateStore {
     return next;
   }
 
-  async markAsaClaimed() {
+  /** The server has the Apple Ads token of the registration
+   *  [installAttemptId], or no longer knows that install. Nothing changes when
+   *  another registration has taken its place since. */
+  async markAsaClaimed(installAttemptId: string) {
     const s = this.state;
-    if (!s) return null;
-    const next: InstallState = { ...s, asaClaimed: true };
+    if (!s || s.installAttemptId !== installAttemptId) return s;
+    const next: InstallState = { ...s, asaClaimed: true, asaOwed: false };
     await this.persist(next);
     return next;
   }
 
-  private async persist(state: InstallState): Promise<void> {
+  /** Best effort: whether it was saved, and the in-memory state drives this
+   *  process either way. */
+  private async persist(state: InstallState): Promise<boolean> {
     this.state = state;
     try {
-      await this.files.write(INSTALL_FILE, JSON.stringify(toJson(state)));
+      this.unsaved = !(await this.files.write(INSTALL_FILE, JSON.stringify(toJson(state))));
     } catch {
-      // Best effort: the in-memory state still drives this process.
+      this.unsaved = true;
     }
+    return !this.unsaved;
   }
 }

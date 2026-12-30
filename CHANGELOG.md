@@ -6,8 +6,36 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
+  campaign brought an install without a change in your code. The user sees no prompt, and the
+  advertising id is still never read. Android has no such token.
+  - **To turn it off:** use the Apple Ads switch in the dashboard (Apps → your app →
+    Integrations), or pass a `collect` set without `appleSearchAdsToken`. A `collect` set is
+    exact, as before: it wins over the switch, so an app that already passes one sees no change.
+  - **App Store privacy answers:** include Advertising Data (linked to the user, not used for
+    tracking, for analytics and developer advertising). The SDK's privacy manifest now
+    declares it, which takes a new native build.
+  - **On the first launch:** to prevent the SDK from reading or sending the token even then, pass
+    `collect` without `appleSearchAdsToken`. The dashboard switch takes effect once the SDK
+    receives the setting. Before then, the SDK may send a token, which the server discards when the
+    switch is off.
+  - By default only a new install sends the token. A phone that had the app before sends none, also
+    when an update brings the SDK or this version. When a new install's token was not ready at the
+    first launch, a later launch sends it.
+  - On iOS 16.1 to 16.5 reading the token resets SKAdNetwork conversion values set before it. There
+    only the first try of a new install reads it, unless `collect` names it.
+
+### Added
+
+- `AdtoSdkConfig.appleAdsToken`, also in `diagnostics().serverConfig`.
+
 ### Fixed
 
+- **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
+  install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
+  store referrer or Apple Ads token. Both are now tried again.
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have. This concerns only apps that add the store's library. A
   Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow

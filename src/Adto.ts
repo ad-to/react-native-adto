@@ -1,9 +1,9 @@
 import {
   collectsAdId,
-  collectsAppleSearchAdsToken,
   collectsDeviceTier,
   type AdtoCollection,
   type AdtoConfig,
+  appleSearchAdsTokenSetting,
   oemReferrersSetting,
   pasteboardSetting,
   type ResolvedConfig,
@@ -33,9 +33,10 @@ import {
   timezoneOffset,
   utcOffsetMinutes,
 } from './internal/environment';
+import { attributionTokenResetsConversionValues } from './internal/attributionToken';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
-import { classifyInstallState } from './internal/installClassifier';
+import { classifyInstallState, isNewIosInstall } from './internal/installClassifier';
 import { installFailureReason, isTransientInstallFailure, isTransportFailure, previousErrorForWire } from './internal/installFailure';
 import { type InstallState, InstallStateStore, MAX_AGE_MS, MAX_REFERRER_LAUNCHES, PENDING_CLAIM_TTL_MS } from './internal/installState';
 import { isSensitiveUrl } from './internal/linkFilter';
@@ -829,20 +830,24 @@ export class AdtoSdk {
     timeoutMs: number,
     failure: string,
     stillWanted?: () => boolean,
+    /** The body for a send after a clock refusal; else the same again. */
+    remake?: () => string,
   ): Promise<Answer> {
     const signed = 'x-adto-signature' in headers;
     if (!signed || path === '/api/v1/events') return this.sendOnce(method, path, rawBody, headers, timeoutMs, failure);
     return sendSigned(
       this.serverClock,
-      (attempt, left) =>
-        this.sendOnce(
+      (attempt, left) => {
+        const raw = attempt > 0 && remake ? remake() : rawBody;
+        return this.sendOnce(
           method,
           path,
-          rawBody,
-          attempt === 0 ? headers : { ...headers, ...sdkSignatureHeaders(this.config!.apiKey, rawBody ?? '', this.serverClock.now()) },
+          raw,
+          attempt === 0 ? headers : { ...headers, ...sdkSignatureHeaders(this.config!.apiKey, raw ?? '', this.serverClock.now()) },
           left,
           failure,
-        ),
+        );
+      },
       { timeoutMs, stillWanted },
     );
   }
@@ -897,7 +902,8 @@ export class AdtoSdk {
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     opts: {
-      body?: Json;
+      /** A function is asked again for a send after a clock refusal. */
+      body?: Json | (() => Json);
       expect?: number;
       orStatus?: number;
       auth?: boolean;
@@ -909,7 +915,9 @@ export class AdtoSdk {
     },
   ): Promise<unknown> {
     this.ensureInitialized();
-    const raw = opts.body == null ? '' : JSON.stringify(opts.body);
+    const body = opts.body;
+    const remake = typeof body === 'function' ? () => JSON.stringify((body as () => Json)()) : undefined;
+    const raw = remake ? remake() : body == null ? '' : JSON.stringify(body);
     const auth = opts.auth ?? true;
     const headers = auth ? this.authHeaders(raw, opts.body != null) : opts.body != null ? { 'Content-Type': 'application/json' } : {};
     const res = await this.send(
@@ -920,6 +928,7 @@ export class AdtoSdk {
       opts.timeoutMs ?? HTTP_TIMEOUT_MS,
       opts.failure,
       opts.stillWanted,
+      remake,
     );
     const text = res.text;
     if (res.status === (opts.expect ?? 200) || (opts.orStatus != null && res.status === opts.orStatus)) {
@@ -1506,7 +1515,11 @@ export class AdtoSdk {
       // restored backup.
       const pkg = this.isAndroid ? await guard(() => native.packageInstallInfo()) : null;
       const dates = this.isIOS ? await guard(() => native.installDates()) : null;
-      const decision = await this.installState.begin(pkg?.firstInstallTime ?? dates?.documentsCtime ?? null, new Date(this.deps.now()));
+      const decision = await this.installState.begin(
+        pkg?.firstInstallTime ?? dates?.documentsCtime ?? null,
+        new Date(this.deps.now()),
+        isNewIosInstall(dates),
+      );
       switch (decision.kind) {
         case 'alreadyTracked':
           this.lastInstallId ??= decision.state.installId ?? this.sdkState.installId;
@@ -1554,6 +1567,9 @@ export class AdtoSdk {
             // A replayed verdict is the first try's: the server did not read
             // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
+            // Nor whether the first try's had the Apple Ads token.
+            asaClaimed: outcome.asa.sent && !response.replayed,
+            asaOpen: outcome.asa.wanted && (response.replayed || !outcome.asa.sent),
           },
           new Date(this.deps.now()),
         );
@@ -1596,6 +1612,33 @@ export class AdtoSdk {
 
   private oemStoreReferrers(config: ResolvedConfig): boolean {
     return oemReferrersSetting(config) ?? this.sdkConfig.config?.oemStoreReferrers ?? true;
+  }
+
+  /** The Apple Ads token: `collect`, else the dashboard, else on. Only iOS
+   *  has one. */
+  private wantsAppleAdsToken(config: ResolvedConfig): boolean {
+    return this.isIOS && (appleSearchAdsTokenSetting(config) ?? this.sdkConfig.config?.appleAdsToken ?? true);
+  }
+
+  /**
+   * The Apple Ads token when it is ready in time, else null. Only for a try
+   * or a launch that wants it (wantsAppleAdsToken).
+   *
+   * An app that names the token in `collect` gets it for every install. By
+   * default it is only for a [state] with `asaOwed`: a phone that had the app
+   * before sends nothing. And on the iOS versions where a read resets the
+   * conversion values that the app or another SDK has set by then, only the
+   * first try of such an install reads it.
+   */
+  private async readAppleAdsToken(config: ResolvedConfig, state: InstallState): Promise<string | null> {
+    if (appleSearchAdsTokenSetting(config) == null) {
+      if (!state.asaOwed) return null;
+      if (state.status !== 'pending' || state.attempt > 1) {
+        const generation = this.consentGeneration;
+        if (attributionTokenResetsConversionValues((await this.hardware()).osVersion) || !this.canSend(generation)) return null;
+      }
+    }
+    return guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
   }
 
   /**
@@ -1683,8 +1726,10 @@ export class AdtoSdk {
       : (this.clipboardRead ??= this.readClipboardAdtoUrl(generation));
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
-    const asaP =
-      this.isIOS && collectsAppleSearchAdsToken(config) ? guard(() => native.attributionToken(), ASA_TIMEOUT_MS) : Promise.resolve(null);
+    // Decided once for the try: a refresh of the settings meanwhile can take
+    // the token away (below), never ask for one that was not read.
+    const wantsAsa = this.wantsAppleAdsToken(config);
+    const asaP = wantsAsa ? this.readAppleAdsToken(config, state) : Promise.resolve(null);
 
     const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken] = await Promise.all([
       appInfoP,
@@ -1718,6 +1763,7 @@ export class AdtoSdk {
       ? (pkg?.firstInstallTime ?? appInfo?.installTime ?? null)
       : (dates?.keychainFirstInstall ?? dates?.documentsCtime ?? appInfo?.installTime ?? null);
 
+    const asa = { wanted: wantsAsa, sent: false };
     const buildBody = (): Json => {
       const b: Json = {};
       const put = (k: string, v: unknown) => {
@@ -1796,7 +1842,10 @@ export class AdtoSdk {
       // A recovery is a reinstall from the server's point of view.
       put('install_state', state.recoveredFrom ? 'reinstall' : installState);
       put('first_install_ts', firstInstallTs);
-      put('asa_token', asaToken);
+      // As this body says: the last one made is the one the server answered.
+      asa.wanted = wantsAsa && this.wantsAppleAdsToken(config);
+      asa.sent = asa.wanted && !!asaToken;
+      put('asa_token', asa.wanted ? asaToken : null);
       put('ad_id', adId && !adId.limited ? adId.id : null);
       put('ad_tracking_limited', adId ? (adId.limited ?? false) : null);
       return b;
@@ -1809,6 +1858,7 @@ export class AdtoSdk {
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
+      asa,
     };
   }
 
@@ -1821,12 +1871,16 @@ export class AdtoSdk {
       if (!this.canSend(generation)) throw AdtoError.configuration('Collection was turned off during the install registration');
       try {
         const json = await this.api('POST', '/api/v1/app-installs', {
-          body: body(),
+          body,
           failure: 'Failed to log app install',
           timeoutMs: INSTALL_POST_TIMEOUT_MS,
           stillWanted: () => this.canSend(generation),
         });
-        return parseInstallResponse(json as Json);
+        const result = parseInstallResponse(json as Json);
+        // The server always names the install. Another answer is from something
+        // in between, like a page that is not JSON.
+        if (!result.installId?.trim()) throw AdtoError.network('Network error: the answer names no install');
+        return result;
       } catch (e) {
         last = e;
         if (!(e instanceof AdtoError)) throw AdtoError.network(`Network error while logging app install: ${String(e)}`);
@@ -1846,21 +1900,23 @@ export class AdtoSdk {
 
   /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
    *  after the registration. An upgraded verdict is emitted again. Null on
-   *  404 (nothing left to upgrade). */
-  private async claim(installId: string, body: Json): Promise<AdtoAppInstallResponse | null> {
+   *  the server's 404 (nothing left to upgrade). One without its request id is
+   *  from something in between, and throws like any other failure. */
+  private async claim(installId: string, body: Json, stillOpen: () => boolean = () => true): Promise<AdtoAppInstallResponse | null> {
+    const stillCollecting = this.stillCollecting();
     try {
       const json = await this.api('POST', `/api/v1/app-installs/${encodeURIComponent(installId)}/claim`, {
         body,
         failure: 'Failed to claim install signal',
         timeoutMs: INSTALL_POST_TIMEOUT_MS,
-        stillWanted: this.stillCollecting(),
+        stillWanted: () => stillCollecting() && stillOpen(),
       });
       const verdict = parseInstallResponse(json as Json);
       this.log(`Install claim (${String(body.claim_source)}): ${verdict.claim} ${verdict.claimReason ?? ''}`);
       if (verdict.claim === 'upgraded') this.emitInstall(verdict);
       return verdict;
     } catch (e) {
-      if (e instanceof AdtoError && e.statusCode === 404) return null;
+      if (e instanceof AdtoError && e.statusCode === 404 && e.requestId) return null;
       throw e;
     }
   }
@@ -1975,12 +2031,16 @@ export class AdtoSdk {
         await this.claimReferrer(read.result, generation);
         if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
       }
-      if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
-        const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
-        if (token && this.canSend(generation)) {
+      // An app that names the token claims it until the server has it. By
+      // default only a new install that still owes it does (readAppleAdsToken).
+      if (!state.asaClaimed && this.wantsAppleAdsToken(config)) {
+        const token = await this.readAppleAdsToken(config, state);
+        // The switch may be off by now, or the install another one.
+        const stillOpen = () => this.wantsAppleAdsToken(config) && this.installState.current?.installAttemptId === state.installAttemptId;
+        if (token && this.canSend(generation) && stillOpen()) {
           try {
-            await this.claim(installId, { claim_source: 'late_referrer', asa_token: token });
-            await this.installState.markAsaClaimed();
+            await this.claim(installId, { claim_source: 'late_referrer', asa_token: token }, stillOpen);
+            await this.installState.markAsaClaimed(state.installAttemptId);
           } catch (e) {
             this.log(`AdServices token claim failed, will retry next launch: ${String(e)}`);
           }
