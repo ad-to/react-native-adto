@@ -33,6 +33,9 @@ All notable changes to react-native-adto are documented here. The format follows
 
 ### Fixed
 
+- **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
+  install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
+  store referrer or Apple Ads token. Both are now tried again.
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have. This concerns only apps that add the store's library. A
   Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow

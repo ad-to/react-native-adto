@@ -225,9 +225,10 @@ When it can, AdTo uses exact signals instead of a guess:
 The SDK reads it only on the first launch, only when a URL is there (checked silently first),
 and sends only an AdTo link. `Adto.willShowPasteboardPrompt()` tells you beforehand, and
 `<AdtoPasteButton />` (Apple's `UIPasteControl`) lets the user paste without the alert. To skip
-the read, leave `'pasteboard'` out of `collect`:
-`collect: ['deviceTier', 'oemReferrers', 'appleSearchAdsToken']`. The list is exact, so name
-everything you want to keep.
+the read and Apple Ads, use `collect: ['deviceTier', 'oemReferrers']`. The list is exact, so
+name everything you want to keep.
+Adding `'appleSearchAdsToken'` explicitly enables reads even on older installs and overrides
+the dashboard switch. On iOS 16.1 through 16.5 those reads can reset SKAdNetwork conversion values.
 
 Full details: [Deterministic attribution](https://docs.adto.app/sdk/deterministic-attribution/).
 

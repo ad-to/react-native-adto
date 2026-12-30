@@ -1876,7 +1876,11 @@ export class AdtoSdk {
           timeoutMs: INSTALL_POST_TIMEOUT_MS,
           stillWanted: () => this.canSend(generation),
         });
-        return parseInstallResponse(json as Json);
+        const result = parseInstallResponse(json as Json);
+        // The server always names the install. Another answer is from something
+        // in between, like a page that is not JSON.
+        if (!result.installId?.trim()) throw AdtoError.network('Network error: the answer names no install');
+        return result;
       } catch (e) {
         last = e;
         if (!(e instanceof AdtoError)) throw AdtoError.network(`Network error while logging app install: ${String(e)}`);
@@ -1896,7 +1900,8 @@ export class AdtoSdk {
 
   /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
    *  after the registration. An upgraded verdict is emitted again. Null on
-   *  404 (nothing left to upgrade). */
+   *  the server's 404 (nothing left to upgrade). One without its request id is
+   *  from something in between, and throws like any other failure. */
   private async claim(installId: string, body: Json, stillOpen: () => boolean = () => true): Promise<AdtoAppInstallResponse | null> {
     const stillCollecting = this.stillCollecting();
     try {
@@ -1911,7 +1916,7 @@ export class AdtoSdk {
       if (verdict.claim === 'upgraded') this.emitInstall(verdict);
       return verdict;
     } catch (e) {
-      if (e instanceof AdtoError && e.statusCode === 404) return null;
+      if (e instanceof AdtoError && e.statusCode === 404 && e.requestId) return null;
       throw e;
     }
   }

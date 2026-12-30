@@ -46,6 +46,38 @@ describe('the install sentinel', () => {
     expect(fresh.state.attempt).toBe(1);
   });
 
+  it('a try that could not be saved goes on in this process, without the mark of a new install', async () => {
+    const files = memoryFiles();
+    const { write } = files;
+    // Both ways the native module can fail.
+    for (const failing of [async () => false, () => Promise.reject(new Error('disk full'))]) {
+      files.files.clear();
+      files.write = failing;
+      const store = new InstallStateStore(files);
+      const first = await store.begin(111, new Date(), true);
+      expect(first).toMatchObject({ kind: 'start', state: { attempt: 1, asaOwed: false } });
+      await store.markFailed('timeout');
+      const second = await store.begin(111, new Date(), true);
+      expect(second).toMatchObject({
+        kind: 'start',
+        state: { installAttemptId: first.state.installAttemptId, attempt: 2, lastError: 'timeout', asaOwed: false },
+      });
+      files.write = write;
+      await store.markTracked({ installId: 'inst-1', referrerClaimed: true, referrerStatus: 'ok' });
+      expect((await new InstallStateStore(files).begin(111)).kind).toBe('alreadyTracked');
+    }
+  });
+
+  it('a saved try gives way to what was saved since', async () => {
+    const files = memoryFiles();
+    const store = new InstallStateStore(files);
+    await store.begin(111);
+    await store.markFailed('timeout');
+    const json = JSON.parse(files.files.get(INSTALL_FILE)!);
+    files.files.set(INSTALL_FILE, JSON.stringify({ ...json, status: 'tracked', install_id: 'inst-1' }));
+    expect(await store.begin(111)).toMatchObject({ kind: 'alreadyTracked', state: { installId: 'inst-1' } });
+  });
+
   it('a claim younger than the claim window is in flight; an older one never finished, and its retry says so', async () => {
     const files = memoryFiles();
     const t0 = Date.UTC(2026, 9, 12, 10, 0);

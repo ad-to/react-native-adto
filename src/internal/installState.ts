@@ -145,6 +145,8 @@ export class InstallStateStore {
   /** load() found a file that it could not read: a sign of an install that
    *  was here before. */
   private unreadable = false;
+  /** The last write failed, so the file is older than [current]. */
+  private unsaved = false;
 
   constructor(private readonly files: StateFiles) {}
 
@@ -161,6 +163,7 @@ export class InstallStateStore {
    */
   async load(packageFirstInstallTs?: number | null): Promise<InstallState | null> {
     this.unreadable = false;
+    this.unsaved = false;
     try {
       const raw = await this.files.read(INSTALL_FILE);
       if (raw == null) return (this.state = null);
@@ -183,11 +186,20 @@ export class InstallStateStore {
   /** Decide what this launch does, and claim the attempt (`pending`) when it
    *  should run. [isNewIosInstall]: the phone shows that the app is new on it
    *  (installClassifier.ts); with no saved registration either, the install gets
-   *  its `asa_owed` in this same write, so no crash can lose it. */
+   *  its `asa_owed` in this same write, so no crash can lose it, and none when
+   *  that write fails. */
   async begin(packageFirstInstallTs?: number | null, now: Date = new Date(), isNewIosInstall = false): Promise<InstallDecision> {
-    const existing = await this.load(packageFirstInstallTs);
+    // What this process could not save counts more than the older file. What it
+    // did save may have changed there since.
+    const last = this.state;
+    const existing =
+      this.unsaved &&
+      last &&
+      (packageFirstInstallTs == null || last.packageFirstInstallTs == null || last.packageFirstInstallTs === packageFirstInstallTs)
+        ? last
+        : await this.load(packageFirstInstallTs);
     if (!existing) {
-      const fresh: InstallState = {
+      let fresh: InstallState = {
         status: 'pending',
         installAttemptId: uuidV4(),
         attempt: 1,
@@ -207,7 +219,12 @@ export class InstallStateStore {
         recoveredFrom: null,
         pluginVersion: SDK_VERSION,
       };
-      await this.persist(fresh);
+      // The next launch must know of this try before it reads the token by
+      // default: on some iOS versions only the first one may (Adto.ts).
+      if (!(await this.persist(fresh)) && fresh.asaOwed) {
+        fresh = { ...fresh, asaOwed: false };
+        this.state = fresh;
+      }
       return { kind: 'start', state: fresh };
     }
     switch (existing.status) {
@@ -355,12 +372,15 @@ export class InstallStateStore {
     return next;
   }
 
-  private async persist(state: InstallState): Promise<void> {
+  /** Best effort: whether it was saved, and the in-memory state drives this
+   *  process either way. */
+  private async persist(state: InstallState): Promise<boolean> {
     this.state = state;
     try {
-      await this.files.write(INSTALL_FILE, JSON.stringify(toJson(state)));
+      this.unsaved = !(await this.files.write(INSTALL_FILE, JSON.stringify(toJson(state))));
     } catch {
-      // Best effort: the in-memory state still drives this process.
+      this.unsaved = true;
     }
+    return !this.unsaved;
   }
 }

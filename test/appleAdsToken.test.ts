@@ -281,6 +281,7 @@ describe('a phone that had the app before', () => {
     ['such an update after a reinstall', () => (installDates = dates({ builtDaysLater: 2, firstSeen: made - 90 * DAY }))],
     ['no install dates', () => (installDates = null)],
     ['no date of the build', () => (installDates = { ...dates(), executableCtime: undefined })],
+    ['a Documents folder from long before the build', () => (installDates = { ...dates(), documentsCtime: made - 90 * DAY })],
   ];
 
   it.each(cases)('%s: no token by default, now or later', async (_, arrange) => {
@@ -448,6 +449,99 @@ describe('the mark of a new install', () => {
     answer.open();
     await h.settle();
     expect(savedInstall().asa_claimed).toBe(false);
+  });
+
+  it('and a token that was read for it is not claimed for the new one', async () => {
+    saved('tracked');
+    const first = gate();
+    hold = first.wait;
+    await sdk.initialize(named);
+    await until(() => reads === 1);
+    // The new registration has no token of its own, so it still wants one.
+    token = null;
+    hold = null;
+    await lose();
+    expect(savedInstall().recovered_from).toBeTruthy();
+    token = TOKEN;
+    first.open();
+    await h.settle();
+    expect(claims()).toEqual([]);
+    expect(savedInstall().asa_claimed).toBe(false);
+  });
+
+  it('without the date of Documents the other two decide', async () => {
+    installDates = { ...dates(), documentsCtime: undefined };
+    await launch();
+    expect(installs()[0].asa_token).toBe(TOKEN);
+  });
+});
+
+describe('when the start of the first try cannot be saved', () => {
+  let write: Harness['files']['write'];
+  beforeEach(() => {
+    osVersion = '16.5';
+    write = h.files.write;
+    h.files.write = async (name, contents) => (name === INSTALL_FILE ? false : write(name, contents));
+  });
+
+  it('that try does not read the token, and still registers', async () => {
+    await launch();
+    expect(installs()).toHaveLength(1);
+    expect(installs()[0]).not.toHaveProperty('asa_token');
+    expect(reads).toBe(0);
+    // Nothing was read, so the launch after it is the first to do so.
+    h.files.write = write;
+    await close();
+    await launch();
+    expect(installs()[0].asa_token).toBe(TOKEN);
+    expect(reads).toBe(1);
+  });
+
+  it('a retry in the same process is the next try of the same install', async () => {
+    sdk = h.sdk({ installRetryWaitsMs: [60] });
+    let posts = 0;
+    h.answer = async (r) => (r.path === INSTALLS && ++posts <= 2 ? { status: 503, body: '{}' } : undefined);
+    await launch();
+    await until(() => installs().length === 3);
+    expect(installs().map((b) => b.attempt)).toEqual([1, 1, 2]);
+    expect(new Set(installs().map((b) => b.install_attempt_id)).size).toBe(1);
+    expect(reads).toBe(0);
+  });
+
+  it('a collect set that names it reads it as before', async () => {
+    await launch(named);
+    expect(installs()[0].asa_token).toBe(TOKEN);
+  });
+});
+
+describe('an answer from something in between', () => {
+  it('without an install id is no registration', async () => {
+    h.answer = async (r) => (r.path === INSTALLS ? { status: 200, body: '{"ok":true}' } : undefined);
+    await launch();
+    await until(() => savedInstall().status === 'failed');
+    expect(savedInstall().last_error).toBe('connection');
+    expect(savedInstall().asa_claimed).toBe(false);
+    expect(savedInstall().asa_owed).toBe(true);
+    h.answer = null;
+    await close();
+    await launch();
+    expect(installs()[0].asa_token).toBe(TOKEN);
+    expect(savedInstall().asa_claimed).toBe(true);
+  });
+
+  it('a 404 settles a late token only when the server sent it', async () => {
+    saved('tracked', { asa_owed: true });
+    let headers: Record<string, string> = {};
+    h.answer = async (r) => (r.path.endsWith('/claim') ? { status: 404, body: 'not here', headers } : undefined);
+    await launch();
+    expect(claims()).toHaveLength(1);
+    expect(savedInstall().asa_owed).toBe(true);
+    expect(savedInstall().asa_claimed).toBe(false);
+    headers = { 'x-request-id': 'r' };
+    await close();
+    await launch();
+    expect(claims()).toHaveLength(1);
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
   });
 });
 
