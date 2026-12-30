@@ -48,10 +48,10 @@ type AdtoConfig = {
 | `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the text size and Increase Contrast settings (iOS only), dark mode and reduce motion (iOS and Android); a device ping on the first start of each day (the server keeps one row per device per day) | Device ID (analytics, linked); Product Interaction | Device or other IDs; App activity |
 | `pasteboard` | A copied AdTo link that names a click, read once at first launch | None (no required-reason API); iOS 16+ shows the paste alert | None; Android 12+ shows the clipboard notice |
 | `oemReferrers` | The Huawei, Samsung, Xiaomi and vivo store referrers (Android) | Not applicable | None of its own |
-| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+); no IDFA, no prompt | Advertising Data | Not applicable |
+| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Apps → your app → Integrations) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
 | `adId` | The id from `advertisingIdProvider` | Device ID used for tracking; the ATT prompt | Advertising ID; the `AD_ID` permission |
 
-Without `collect`: the device tier on, the pasteboard and OEM referrers as set on the dashboard's Apps page (else the pasteboard on iOS only, OEM referrers on), no Apple Search Ads token, the advertising id only with a provider.
+Without `collect`: the device tier on, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard's Apps page (else the token on, the pasteboard on iOS only, OEM referrers on), the advertising id only with a provider.
 
 `type AdtoAdvertisingId = { id: string | null; limited?: boolean }`: a limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
@@ -197,7 +197,7 @@ A null platform URL on `AdtoLink` leaves that link-level override unset. A null 
 
 ## App settings
 
-`AdtoSdkConfig` (the dashboard's settings, as `diagnostics()` returns them): `appId`, `fbAppId`, `oemStoreReferrers`, `readClipboardOnInstall`, `iosTapToStore`, `iosAppScheme`, `androidAppScheme`, `iosBundleId`, `androidPackage`, `linkHosts`, `username`, `environment`, `cacheSeconds`.
+`AdtoSdkConfig` (the dashboard's settings, as `diagnostics()` returns them): `appId`, `fbAppId`, `oemStoreReferrers`, `appleAdsToken` (the Apple Ads switch, `true` when the server does not say), `readClipboardOnInstall`, `iosTapToStore`, `iosAppScheme`, `androidAppScheme`, `iosBundleId`, `androidPackage`, `linkHosts`, `username`, `environment`, `cacheSeconds`.
 
 `AdtoDiagnostics`: `serverConfig` (null when the server could not be reached), `warnings` (`string[]`), `ok`.
 

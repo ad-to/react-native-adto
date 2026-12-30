@@ -20,7 +20,12 @@ import { uuidV4 } from './uuid';
  *    re-read on later launches, and marked claimed only once the server
  *    acknowledged it;
  *  - `referrer_sent`: the server has a referrer from this install. A referrer
- *    whose status is not final is sent only while it has none.
+ *    whose status is not final is sent only while it has none;
+ *  - `asa_owed`: this install was registered while the Apple Ads token was
+ *    wanted but not ready. Only then does a later launch claim one that is on
+ *    by default. A file without it owes none, so installs that an older
+ *    version registered, when the token was off by default, send none after
+ *    the update.
  */
 export type InstallStatus = 'pending' | 'tracked' | 'failed' | 'abandoned';
 
@@ -42,6 +47,9 @@ export type InstallState = {
    *  referrer. False in a file written without it. */
   referrerSent: boolean;
   asaClaimed: boolean;
+  /** A try of this SDK registered (or tried to register) the install without
+   *  the Apple Ads token, which it wanted. False in a file written without it. */
+  asaOwed: boolean;
   /** The install id the server lost; this registration replaces it. */
   recoveredFrom: string | null;
   pluginVersion: string;
@@ -88,6 +96,7 @@ function toJson(s: InstallState): Record<string, unknown> {
   out.referrer_launches = s.referrerLaunches;
   out.referrer_sent = s.referrerSent;
   out.asa_claimed = s.asaClaimed;
+  if (s.asaOwed) out.asa_owed = true;
   if (s.recoveredFrom != null) out.recovered_from = s.recoveredFrom;
   out.plugin_version = s.pluginVersion;
   return out;
@@ -124,6 +133,7 @@ export function installStateFromJson(j: unknown): InstallState | null {
     referrerLaunches: num(o.referrer_launches) ?? 0,
     referrerSent: o.referrer_sent === true,
     asaClaimed: o.asa_claimed === true,
+    asaOwed: o.asa_owed === true,
     recoveredFrom: typeof o.recovered_from === 'string' ? o.recovered_from : null,
     pluginVersion: typeof o.plugin_version === 'string' ? o.plugin_version : SDK_VERSION,
   };
@@ -181,6 +191,7 @@ export class InstallStateStore {
         referrerLaunches: 0,
         referrerSent: false,
         asaClaimed: false,
+        asaOwed: false,
         recoveredFrom: null,
         pluginVersion: SDK_VERSION,
       };
@@ -228,6 +239,7 @@ export class InstallStateStore {
       referrerLaunches: 0,
       referrerSent: false,
       asaClaimed: existing?.asaClaimed ?? false,
+      asaOwed: false,
       recoveredFrom: lostInstallId,
       pluginVersion: SDK_VERSION,
     });
@@ -247,7 +259,7 @@ export class InstallStateStore {
   }
 
   async markTracked(
-    input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null; referrerSent?: boolean },
+    input: { installId: string | null; referrerClaimed: boolean; referrerStatus: string | null; referrerSent?: boolean; asaOwed?: boolean },
     now: Date = new Date(),
   ) {
     const s = this.state;
@@ -260,6 +272,7 @@ export class InstallStateStore {
       referrerClaimed: input.referrerClaimed,
       referrerStatus: input.referrerStatus ?? s.referrerStatus,
       referrerSent: input.referrerSent ?? false,
+      asaOwed: input.asaOwed ?? false,
       lastError: null,
     };
     await this.persist(next);
@@ -308,10 +321,21 @@ export class InstallStateStore {
     return next;
   }
 
+  /** This try goes without the Apple Ads token it wanted. Written before the
+   *  request, whose answer may never come. */
+  async markAsaOwed() {
+    const s = this.state;
+    if (!s || s.asaOwed) return s;
+    const next: InstallState = { ...s, asaOwed: true };
+    await this.persist(next);
+    return next;
+  }
+
+  /** The server has the Apple Ads token, or no longer knows the install. */
   async markAsaClaimed() {
     const s = this.state;
     if (!s) return null;
-    const next: InstallState = { ...s, asaClaimed: true };
+    const next: InstallState = { ...s, asaClaimed: true, asaOwed: false };
     await this.persist(next);
     return next;
   }

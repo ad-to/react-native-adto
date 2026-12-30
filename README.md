@@ -217,13 +217,17 @@ When it can, AdTo uses exact signals instead of a guess:
   and Xiaomi need their client library in the app), but none of those four stores is confirmed
   to pass the link through yet.
 - **iOS:** the AdTo web page copies the link, and the app reads it on the first launch.
-- **Optional:** Meta install referrer (`fbAppId`) and Apple Search Ads.
+- **Apple Ads (iPhone):** Apple tells AdTo which campaign brought the install. On by default,
+  see [Privacy](#privacy).
+- **Optional:** Meta install referrer (`fbAppId`).
 
 **The iOS paste alert.** On iOS 16+ reading the pasteboard shows the system "Allow Paste" alert.
 The SDK reads it only on the first launch, only when a URL is there (checked silently first),
 and sends only an AdTo link. `Adto.willShowPasteboardPrompt()` tells you beforehand, and
 `<AdtoPasteButton />` (Apple's `UIPasteControl`) lets the user paste without the alert. To skip
-the read, leave `'pasteboard'` out of `collect`: `collect: ['deviceTier', 'oemReferrers']`.
+the read, leave `'pasteboard'` out of `collect`:
+`collect: ['deviceTier', 'oemReferrers', 'appleSearchAdsToken']`. The list is exact, so name
+everything you want to keep.
 
 Full details: [Deterministic attribution](https://docs.adto.app/sdk/deterministic-attribution/).
 
@@ -381,6 +385,11 @@ The SDK sends:
   the screen, the network type and carrier, and display settings such as text size, dark mode
   and reduce motion.
 - **The tapped link:** from the store on Android, or the copied link on iOS.
+- **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
+  brought the install. It is on by default and shows no prompt. To turn it off, use the
+  **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
+  without `appleSearchAdsToken`. While it is on, include **Advertising Data** in your App Store
+  privacy answers.
 - **What you send:** the data you pass to `identify` and the track calls.
 
 It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking

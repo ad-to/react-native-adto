@@ -217,6 +217,7 @@ describe('the SDK settings cache', () => {
         appId: 'a',
         fbAppId: null,
         oemStoreReferrers: true,
+        appleAdsToken: false,
         readClipboardOnInstall: null,
         iosTapToStore: false,
         iosAppScheme: null,
@@ -232,6 +233,7 @@ describe('the SDK settings cache', () => {
     );
     const again = new SdkConfigStore(files);
     expect((await again.load())?.username).toBe('acme');
+    expect(again.config?.appleAdsToken).toBe(false);
     expect(again.isFresh(59_000)).toBe(true);
     expect(again.isFresh(61_000)).toBe(false);
   });

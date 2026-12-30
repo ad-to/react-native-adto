@@ -1,9 +1,9 @@
 import {
   collectsAdId,
-  collectsAppleSearchAdsToken,
   collectsDeviceTier,
   type AdtoCollection,
   type AdtoConfig,
+  appleSearchAdsTokenSetting,
   oemReferrersSetting,
   pasteboardSetting,
   type ResolvedConfig,
@@ -33,6 +33,7 @@ import {
   timezoneOffset,
   utcOffsetMinutes,
 } from './internal/environment';
+import { attributionTokenResetsConversionValues } from './internal/attributionToken';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
 import { classifyInstallState } from './internal/installClassifier';
@@ -1554,6 +1555,9 @@ export class AdtoSdk {
             // A replayed verdict is the first try's: the server did not read
             // this one's referrer.
             referrerSent: hasReferrer(outcome.referrer) && !response.replayed,
+            // What that earlier try lacked counts for the Apple Ads token too:
+            // nothing when an older version made it.
+            asaOwed: response.replayed ? state.asaOwed : outcome.asaMissing,
           },
           new Date(this.deps.now()),
         );
@@ -1596,6 +1600,28 @@ export class AdtoSdk {
 
   private oemStoreReferrers(config: ResolvedConfig): boolean {
     return oemReferrersSetting(config) ?? this.sdkConfig.config?.oemStoreReferrers ?? true;
+  }
+
+  /** The Apple Ads token: `collect`, else the dashboard, else on. Only iOS
+   *  has one. */
+  private wantsAppleAdsToken(config: ResolvedConfig): boolean {
+    return this.isIOS && (appleSearchAdsTokenSetting(config) ?? this.sdkConfig.config?.appleAdsToken ?? true);
+  }
+
+  /**
+   * The Apple Ads token when it is wanted and ready in time, else null.
+   * [late] is every read but the one a new install's first try makes. On the
+   * iOS versions where a read resets the conversion values that the app or
+   * another SDK has set by then, a late one needs an app that names the token
+   * in `collect`.
+   */
+  private async readAppleAdsToken(config: ResolvedConfig, late: boolean): Promise<string | null> {
+    if (!this.wantsAppleAdsToken(config)) return null;
+    if (late && appleSearchAdsTokenSetting(config) == null) {
+      const generation = this.consentGeneration;
+      if (attributionTokenResetsConversionValues((await this.hardware()).osVersion) || !this.canSend(generation)) return null;
+    }
+    return guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
   }
 
   /**
@@ -1683,8 +1709,18 @@ export class AdtoSdk {
       : (this.clipboardRead ??= this.readClipboardAdtoUrl(generation));
     const adIdP =
       config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
-    const asaP =
-      this.isIOS && collectsAppleSearchAdsToken(config) ? guard(() => native.attributionToken(), ASA_TIMEOUT_MS) : Promise.resolve(null);
+    // Client classification: an `update` is an existing user, never fingerprinted.
+    const classify = (app: AppInfo | null) =>
+      classifyInstallState({
+        isAndroid: this.isAndroid,
+        firstInstallTs: pkg?.firstInstallTime ?? app?.installTime ?? null,
+        lastUpdateTs: pkg?.lastUpdateTime ?? app?.updateTime ?? null,
+        keychainFirstInstallTs: dates?.keychainFirstInstall ?? null,
+        documentsCtimeTs: dates?.documentsCtime ?? null,
+        executableCtimeTs: dates?.executableCtime ?? null,
+        libraryCtimeTs: dates?.libraryCtime ?? null,
+      });
+    const asaP = this.readAppleAdsToken(config, state.attempt > 1 || state.recoveredFrom != null || classify(null) === 'update');
 
     const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken] = await Promise.all([
       appInfoP,
@@ -1704,16 +1740,7 @@ export class AdtoSdk {
     const referrer = referrerRead.result;
     this.log(`Install referrer: ${referrer.status}${referrer.store ? ` (${referrer.store})` : ''}`);
 
-    // Client classification: an `update` is an existing user, never fingerprinted.
-    const installState = classifyInstallState({
-      isAndroid: this.isAndroid,
-      firstInstallTs: pkg?.firstInstallTime ?? appInfo?.installTime ?? null,
-      lastUpdateTs: pkg?.lastUpdateTime ?? appInfo?.updateTime ?? null,
-      keychainFirstInstallTs: dates?.keychainFirstInstall ?? null,
-      documentsCtimeTs: dates?.documentsCtime ?? null,
-      executableCtimeTs: dates?.executableCtime ?? null,
-      libraryCtimeTs: dates?.libraryCtime ?? null,
-    });
+    const installState = classify(appInfo);
     const firstInstallTs = this.isAndroid
       ? (pkg?.firstInstallTime ?? appInfo?.installTime ?? null)
       : (dates?.keychainFirstInstall ?? dates?.documentsCtime ?? appInfo?.installTime ?? null);
@@ -1802,6 +1829,9 @@ export class AdtoSdk {
       return b;
     };
 
+    const asaMissing = !asaToken && this.wantsAppleAdsToken(config);
+    if (asaMissing) await this.installState.markAsaOwed();
+
     const response = await this.postInstallWithRetry(buildBody, generation);
     return {
       response,
@@ -1809,6 +1839,7 @@ export class AdtoSdk {
       lateReferrer: referrerRead.late,
       lateClipboard: clipboard.late,
       clipboard: clipboard.read,
+      asaMissing,
     };
   }
 
@@ -1975,8 +2006,12 @@ export class AdtoSdk {
         await this.claimReferrer(read.result, generation);
         if (read.late) void read.late.then((r) => this.claimReferrer(r, generation));
       }
-      if (this.isIOS && collectsAppleSearchAdsToken(config) && !state.asaClaimed) {
-        const token = await guard(() => native.attributionToken(), ASA_TIMEOUT_MS);
+      // An app that names the token claims it until the server has it. When it
+      // is on by default, only for an install that was registered without the
+      // one it wanted: the installs from before that default stay as they are.
+      const asaOpen = appleSearchAdsTokenSetting(config) == null ? state.asaOwed : !state.asaClaimed;
+      if (asaOpen) {
+        const token = await this.readAppleAdsToken(config, true);
         if (token && this.canSend(generation)) {
           try {
             await this.claim(installId, { claim_source: 'late_referrer', asa_token: token });
