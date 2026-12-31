@@ -291,6 +291,8 @@ describe('a dispose and a second initialize in one launch', () => {
     await Promise.all([first, disposed, second]);
     await h.settle(60);
     expect(claims()).toHaveLength(1);
+    // The first start ended before its settings request.
+    expect(h.paths.filter((p) => p === `GET ${SETTINGS}`)).toHaveLength(1);
     expect(await sdk.isEnabled()).toBe(true);
   });
 
@@ -323,6 +325,80 @@ describe('a dispose and a second initialize in one launch', () => {
     expect(jest.getTimerCount()).toBe(0);
     expect(h.appStateListeners).toBe(0);
     await expect(sdk.isEnabled()).rejects.toMatchObject({ type: 'configuration' });
+  });
+
+  describe('while the first start clears what a saved opt-out left', () => {
+    /** The first write of the event queue waits, then answers [saved]. */
+    const holdClearing = (saved: boolean) => {
+      h.files.files.set('.adto_sdk_state.json', JSON.stringify({ enabled: false, customer_id: 'c1' }));
+      const { wait, open } = gate();
+      const { write } = h.files;
+      let clearings = 0;
+      h.files.write = async (name, text) => {
+        if (name !== '.adto_event_queue.jsonl' || clearings++ > 0) return write(name, text);
+        await wait;
+        return saved && write(name, text);
+      };
+      return open;
+    };
+
+    it('stays off after a dispose, and watches nothing', async () => {
+      const open = holdClearing(true);
+      const first = sdk.initialize(config);
+      await h.settle();
+      const disposed = sdk.dispose();
+      open();
+      await Promise.all([first, disposed]);
+      await h.settle(40);
+      expect(h.appStateListeners).toBe(0);
+      await expect(sdk.isEnabled()).rejects.toMatchObject({ type: 'configuration' });
+    });
+
+    it('a clearing that fails after the dispose rejects nothing, and the second start keeps its links', async () => {
+      const open = holdClearing(false);
+      const got: string[] = [];
+      const first = sdk.initialize(config);
+      await h.settle();
+      const disposed = sdk.dispose();
+      sdk.onLinkClick((click) => got.push(click.slug));
+      const second = sdk.initialize(config);
+      await h.settle();
+      open();
+      await Promise.all([first, disposed, second]);
+      await h.settle(40);
+      expect(await sdk.isEnabled()).toBe(false);
+      expect(h.appStateListeners).toBe(1);
+      h.open('https://demo.adto.app/spring');
+      await h.settle(40);
+      expect(got).toEqual(['spring']);
+    });
+  });
+
+  it('keeps a held link behind the launch link when the first start gives up on its own read', async () => {
+    fakeTime();
+    const reads: ((url: string) => void)[] = [];
+    const environment = h.environment;
+    h.environment = () => {
+      const env = environment();
+      return { ...env, linking: { ...env.linking!, getInitialURL: () => new Promise<string>((resolve) => reads.push(resolve)) } };
+    };
+    sdk = h.sdk();
+    const got: string[] = [];
+    const first = sdk.initialize(config);
+    await pass(1000);
+    await sdk.dispose();
+    sdk.onLinkClick((click) => got.push(click.slug));
+    const second = sdk.initialize(config);
+    await pass(100);
+    expect(reads).toHaveLength(2);
+    h.open('https://demo.adto.app/summer');
+    // The first start's read has 1.5 seconds; the second one's still has time.
+    await pass(600);
+    expect(got).toEqual([]);
+    reads[1]('https://demo.adto.app/spring');
+    await pass(10);
+    await Promise.all([first, second]);
+    expect(got).toEqual(['spring', 'summer']);
   });
 });
 
