@@ -147,6 +147,10 @@ function routeClick(click: AdtoLinkClick) {
 Adto.onLinkClick(routeClick);
 ```
 
+Links come in the order they were opened. A link waits at most 4 seconds for its details, then comes
+with `linkResolution` null: route it by `clickParams?.deepLink` or its `slug`, or open a default
+screen. `initialize()` doesn't wait for the launch link, so its end doesn't mean that no link came.
+
 **Or read the launch link once.** Skip the subscription above and call `getInitialLink()` after
 `initialize()` for the latest click on the launch URL. A later listener won't receive that click again.
 
@@ -264,6 +268,9 @@ await Adto.trackScreenView('product', { id: 42 });
 await Adto.flush(); // send now
 await Adto.logout(); // forget the user and send what is queued
 ```
+
+`flush()`, `logout()` and `dispose()` wait for a send already on its way. On a very slow network that
+can take over a minute, so don't hold your sign-out screen for `logout()`.
 
 An identical `identify` is skipped, and the first one on a new install is the user's signup lead.
 Never pass a placeholder such as `"N/A"`; use `user.phone ?? undefined` when a field can be
