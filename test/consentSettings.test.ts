@@ -199,7 +199,24 @@ it.each([
   expect([pasteboardReads, tokenReads]).toEqual([0, 0]);
 });
 
-it('a dispose while it waits: the install is left to the next start, which waits for its own answer', async () => {
+it('a dispose while it waits, with an event held: the dispose waits for the install, which registers once', async () => {
+  await sdk.initialize(waiting);
+  await sdk.trackEvent('before');
+  await sdk.setEnabled(true);
+  await pass(1000);
+  let done = false;
+  const disposed = sdk.dispose().then(() => (done = true));
+  await pass(1000);
+  expect(done).toBe(false);
+  expect(pasteboardReads).toBe(0);
+  expect(installs()).toEqual([]);
+  await pass(600);
+  await disposed;
+  expect(installs()).toEqual([expect.objectContaining({ attempt: 1 })]);
+  expect(h.bodies('/api/v1/events')).toEqual([expect.objectContaining({ install_id: expect.any(String) })]);
+});
+
+it('a dispose while it waits, with nothing queued: the install is left to the next start, which waits for its own answer', async () => {
   await sayYes();
   await sdk.dispose();
   const second = sdk.initialize(waiting);
