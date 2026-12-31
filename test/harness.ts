@@ -151,11 +151,13 @@ export class Harness {
       canned ??
       (url.pathname === '/api/v1/app-installs'
         ? { body: wire('install-verdict-organic') }
-        : url.pathname.startsWith('/api/v1/resolve/')
-          ? { body: wire('resolution') }
-          : url.pathname === '/api/v1/sdk-config'
-            ? { status: 404, body: '{"error":{"code":"not_found","message":"no app","request_id":"r"}}' }
-            : { body: '{"ok":true}' });
+        : url.pathname.endsWith('/claim')
+          ? { body: JSON.stringify({ ...JSON.parse(wire('install-verdict-organic')), claim: 'unchanged' }) }
+          : url.pathname.startsWith('/api/v1/resolve/')
+            ? { body: wire('resolution') }
+            : url.pathname === '/api/v1/sdk-config'
+              ? { status: 404, body: '{"error":{"code":"not_found","message":"no app","request_id":"r"}}' }
+              : { body: '{"ok":true}' });
     const fromServer = this.serverClock
       ? { date: new Date(this.serverClock()).toUTCString(), 'x-request-id': `r-${this.requests.length}` }
       : {};

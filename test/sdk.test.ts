@@ -1471,6 +1471,19 @@ describe('iOS', () => {
       h.native.clearPasteboard = async () => (cleared++, count++, true);
     });
 
+    it('an answer without an install id clears nothing', async () => {
+      h.answer = async (r) => (r.path.endsWith('/claim') ? { body: '{"claim":"upgraded"}' } : undefined);
+      const heard: (string | null)[] = [];
+      sdk.onAppInstalled((i) => heard.push(i.claim));
+      await sdk.initialize(config);
+      await h.settle();
+      sdk.handlePastedUrl(link);
+      await h.settle();
+      expect(h.requests.filter((r) => r.path.endsWith('/claim'))).toHaveLength(1);
+      expect(cleared).toBe(0);
+      expect(heard).not.toContain('upgraded');
+    });
+
     it('a second paste answered first, not credited, leaves the first its clear', async () => {
       let claims = 0;
       h.answer = async (r) => {
@@ -2002,6 +2015,31 @@ describe('the store that installed the app has not answered', () => {
 
     offline = false;
     expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+  });
+
+  it('a late claim answered without an install id is sent again by the next launch', async () => {
+    answer = { google_play: playFailed, samsung: samsungFailed };
+    await launch();
+    const server = h.answer!;
+    h.answer = async (r) => (r.path.endsWith('/claim') ? { body: '{"ok":true}' } : server(r));
+    // One that leaves the question open, and one that settles it.
+    answer = { google_play: play, samsung: samsungFailed };
+    expect(await claimsOver(1)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+    expect(await claimsOver(1)).toEqual([expect.objectContaining({ install_referrer: ad })]);
+    answer = { google_play: play, samsung: samsungClick };
+    expect(await claimsOver(1)).toEqual([expect.objectContaining({ install_referrer: click })]);
+
+    h.answer = server;
+    expect(await claimsOver(3)).toEqual([expect.objectContaining({ install_referrer: click })]);
+  });
+
+  it('a late claim that never gets an answer with an install id is sent on five launches', async () => {
+    answer = { google_play: playFailed, samsung: samsungFailed };
+    await launch();
+    const server = h.answer!;
+    h.answer = async (r) => (r.path.endsWith('/claim') ? { body: '{"ok":true}' } : server(r));
+    answer = { google_play: play, samsung: samsungClick };
+    expect(await claimsOver(7)).toHaveLength(5);
   });
 
   it('a referrer on a registration the server replayed is claimed once: the server kept the first try, which may have had none', async () => {

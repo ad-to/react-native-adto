@@ -1877,9 +1877,7 @@ export class AdtoSdk {
           stillWanted: () => this.canSend(generation),
         });
         const result = parseInstallResponse(json as Json);
-        // The server always names the install. Another answer is from something
-        // in between, like a page that is not JSON.
-        if (!result.installId?.trim()) throw AdtoError.network('Network error: the answer names no install');
+        checkNamesInstall(result);
         return result;
       } catch (e) {
         last = e;
@@ -1900,8 +1898,9 @@ export class AdtoSdk {
 
   /** POST /api/v1/app-installs/:id/claim: a deterministic signal that came
    *  after the registration. An upgraded verdict is emitted again. Null on
-   *  the server's 404 (nothing left to upgrade). One without its request id is
-   *  from something in between, and throws like any other failure. */
+   *  the server's 404 (nothing left to upgrade). One without its request id, or
+   *  a 2xx without an install id, is from something in between, and throws
+   *  like any other failure. */
   private async claim(installId: string, body: Json, stillOpen: () => boolean = () => true): Promise<AdtoAppInstallResponse | null> {
     const stillCollecting = this.stillCollecting();
     try {
@@ -1912,6 +1911,7 @@ export class AdtoSdk {
         stillWanted: () => stillCollecting() && stillOpen(),
       });
       const verdict = parseInstallResponse(json as Json);
+      checkNamesInstall(verdict);
       this.log(`Install claim (${String(body.claim_source)}): ${verdict.claim} ${verdict.claimReason ?? ''}`);
       if (verdict.claim === 'upgraded') this.emitInstall(verdict);
       return verdict;
@@ -2523,6 +2523,12 @@ export class AdtoSdk {
       this.recovering = false;
     }
   }
+}
+
+/** The server always names the install, also when it answers a claim. Another
+ *  answer is from something in between, like a page that is not JSON. */
+function checkNamesInstall(answer: AdtoAppInstallResponse): void {
+  if (!answer.installId?.trim()) throw AdtoError.network('Network error: the answer names no install');
 }
 
 function safeEnvironment(make: () => HostEnvironment): HostEnvironment | null {
