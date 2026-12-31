@@ -1,4 +1,4 @@
-# react-native-adto 1.2.0
+# react-native-adto 1.3.0
 
 > AdTo for React Native and Expo: deep links, deferred deep links and install attribution. A Firebase Dynamic Links alternative.
 
