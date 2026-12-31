@@ -45,7 +45,7 @@ type AdtoConfig = {
 
 | Value | What it sends | Apple privacy | Google Play Data safety |
 |---|---|---|---|
-| `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the text size and Increase Contrast settings (iOS only), dark mode and reduce motion (iOS and Android); a device ping on the first start of each day (the server keeps one row per device per day) | Device ID (analytics, linked); Product Interaction | Device or other IDs; App activity |
+| `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the text size and Increase Contrast settings (iOS only), dark mode and reduce motion (iOS and Android); a device ping on the first start of each day (the server keeps one row per device per day) | Device ID (analytics and app functionality, linked); Product Interaction; Other Data Types | Device or other IDs; App activity |
 | `pasteboard` | A copied AdTo link that names a click, read once at first launch | None (no required-reason API); iOS 16+ shows the paste alert | None; Android 12+ shows the clipboard notice |
 | `oemReferrers` | The Huawei, Samsung, Xiaomi and vivo store referrers (Android) | Not applicable | None of its own |
 | `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Apps → your app → Integrations) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
@@ -54,6 +54,11 @@ type AdtoConfig = {
 Without `collect`: the device tier on, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard's Apps page (else the token on, the pasteboard on iOS only, OEM referrers on), the advertising id only with a provider.
 
 To prevent the SDK from reading or sending the token even on the first launch, pass `collect` without `appleSearchAdsToken`. The dashboard switch takes effect once the SDK receives the setting. Before then, the SDK may send a token, which the server discards when the switch is off. By default only a new install sends the token; a phone that had the app before does so only when `collect` names it.
+
+The iOS privacy manifest declares everything the SDK can send, all of it linked to the user and none of it used for tracking. Beside the types in the table:
+
+- **Always:** Coarse Location (the country, region and city that the server finds from the IP address; the SDK never asks for the location), Product Interaction (the install, opened links, screen views), Other Diagnostic Data (how often the install was sent and why the last try failed) and Other Data Types (the app and OS version, language, time zone and install dates; with the device tier also the model, screen, network type and display settings).
+- **When your app passes them:** User ID, Name, Email Address, Phone Number and Other Data Types (the gender and sign-in method) in `identify`, User ID also in `createReferralLink`, Purchase History in `trackConversion`, and Other Usage Data in `trackEvent`.
 
 `type AdtoAdvertisingId = { id: string | null; limited?: boolean }`: a limited id is never sent; the install carries `ad_tracking_limited: true` instead.
 
