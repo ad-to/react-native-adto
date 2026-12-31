@@ -1249,7 +1249,22 @@ export class AdtoSdk {
   // The dashboard's settings and diagnostics
   // ============================================================
 
-  private async loadSdkConfig(): Promise<void> {
+  /** An install try that starts meanwhile waits too (runInstallTry). */
+  private loadSdkConfig(): Promise<void> {
+    const load = this.readSdkConfig();
+    const ended: Promise<void> = load
+      .catch(() => {})
+      .then(() => {
+        if (this.settingsLoad === ended) this.settingsLoad = null;
+      });
+    this.settingsLoad = ended;
+    return load;
+  }
+
+  /** The end of the newest loadSdkConfig under way. */
+  private settingsLoad: Promise<void> | null = null;
+
+  private async readSdkConfig(): Promise<void> {
     const cached = await this.sdkConfig.load();
     // Collection off: the cached settings only, no request.
     if (!this.sdkState.enabled || this.sdkConfig.isFresh(this.deps.now())) return;
@@ -1493,7 +1508,15 @@ export class AdtoSdk {
    *  another try's claim runs out. */
   private runInstallTry(): Promise<void> {
     const generation = this.consentGeneration;
-    const attempt: Promise<void> = this.trackAppInstallOnce(generation).then((run) => {
+    // The dashboard's settings decide what the try reads, so it waits for them
+    // wherever it was started from. After a no it does not begin: a try that
+    // read nothing must not count as the install's first.
+    const settings = this.settingsLoad ?? Promise.resolve();
+    const attempt: Promise<void> = settings.then(async () => {
+      if (this.installTracking !== attempt) return;
+      const run: InstallRun = this.canSend(generation)
+        ? await this.trackAppInstallOnce(generation)
+        : { kind: 'failed', reason: 'interrupted', retryAfterMs: null };
       // Disposed, or a recovery started a newer try: that one owns the state.
       if (this.installTracking !== attempt) return;
       if (run.kind === 'settled' || this.canSend(generation)) return this.afterInstallTry(run);
@@ -2650,6 +2673,8 @@ export class AdtoSdk {
     this.eventQueue.start((batch) => this.postEventsBatch(batch));
     void this.eventQueue.flush();
     void this.loadSdkConfig();
+    // A launch that started disabled never registered the install: do it now,
+    // once those settings are there.
     void this.trackAppInstallIfNeeded().catch((e) => this.log(`Install registration after setEnabled(true) failed: ${String(e)}`));
     void this.replayParkedLinks();
     if (this.config && collectsDeviceTier(this.config)) void this.sendDevicePing();
