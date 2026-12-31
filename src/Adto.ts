@@ -2526,7 +2526,7 @@ export class AdtoSdk {
 }
 
 /** The server always names the install, also when it answers a claim. Another
- *  answer is from something in between, like a page that is not JSON. */
+ *  answer is from something in between, like a proxy or a gateway. */
 function checkNamesInstall(answer: AdtoAppInstallResponse): void {
   if (!answer.installId?.trim()) throw AdtoError.network('Network error: the answer names no install');
 }

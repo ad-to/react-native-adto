@@ -57,7 +57,8 @@ export function parseDeferredRoute(j: Json): AdtoDeferredRoute {
 
 /** Apple Search Ads, as Apple's attribution API answered for the install. */
 export type AdtoAppleSearchAds = {
-  /** 'pending' until Apple answers, then 'resolved', 'failed', … */
+  /** 'pending' until Apple answers, then 'resolved', 'no_attribution',
+   *  'invalid' or 'expired'. */
   status: string;
   attribution: boolean | null;
   resolvedAt: Date | null;
