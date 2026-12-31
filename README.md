@@ -302,8 +302,9 @@ await Adto.setEnabled(true);
 
 Until the user's first choice, the SDK sends nothing on its own and never reads the pasteboard:
 events (including `identify`) wait on the phone for up to 7 days, up to 10 link reports wait in
-memory, and `setEnabled(true)` sends them and registers the install. Calls your app makes itself,
-such as `createLink()`, still go out.
+memory, and `setEnabled(true)` sends them and registers the install. The first time, the install
+waits up to 2.5 seconds for your dashboard settings, so a pasteboard or Apple Ads switch that is
+off there counts. Calls your app makes itself, such as `createLink()`, still go out.
 
 `enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved on
 the phone and wins over `enabled` on every later launch.
@@ -405,7 +406,10 @@ The SDK sends:
 
 It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking
 Transparency prompt. If you want the advertising id on the install, read it yourself and pass it
-through `advertisingIdProvider`.
+through `advertisingIdProvider`. Google Play's
+[rules on using the advertising ID together with persistent identifiers](https://support.google.com/googleplay/android-developer/answer/9857753)
+such as `ANDROID_ID` then apply to your app; a `collect` set without `'deviceTier'` (name `'adId'`
+in it) stops the SDK from sending `ANDROID_ID`.
 
 You can turn each part off with `collect`, and `setEnabled(false)` stops everything. The iOS
 privacy manifest is bundled. On Android the library adds two permissions that show no prompt:

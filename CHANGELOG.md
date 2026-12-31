@@ -77,6 +77,17 @@ for the link that `onLinkClick` had delivered, act in `onLinkClick` itself or aw
   registration of an install or lose a late store referrer or Apple Ads token.** A 2xx without an
   install id counted as AdTo's, and so did a 404 without AdTo's request id for a late referrer or
   token. All are now sent again, a late one at a later launch.
+- **The dashboard's pasteboard switch did not count at the first `setEnabled(true)`.** An app that
+  starts with `enabled: false` read the pasteboard before it had the dashboard's settings, so with
+  the switch off an iPhone could still show the paste question. The install now waits for the
+  settings, for at most 2.5 seconds and only when none are saved, as a start with collection on
+  does, so the new Apple Ads switch counts there too. `setEnabled` itself does not wait. An app that
+  passes a `collect` set was not affected.
+- **A blank advertising id or one of zeros was sent as a real one** when `advertisingIdProvider`
+  returned it. It now counts as limited: the install carries `ad_tracking_limited: true` and no id.
+- **A `collect` set without `deviceTier` did not stop the device id after a `dispose()`** when an
+  earlier `initialize()` in the same run of the app had read it: events, link opens and
+  `getAttributionData()` still named it.
 - **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no
   `x-request-id`) counted as sent when it was a 2xx, and dropped the batch when it was a 4xx. The
   events now stay queued for the next send. A refusal by AdTo still drops them.
