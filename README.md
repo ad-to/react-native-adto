@@ -147,9 +147,9 @@ function routeClick(click: AdtoLinkClick) {
 Adto.onLinkClick(routeClick);
 ```
 
-Links come in the order they were opened. A link waits at most 4 seconds for its details, then comes
+Links come in the order they were opened. A link waits up to about 4 seconds for its details, then comes
 with `linkResolution` null: route it by `clickParams?.deepLink` or its `slug`, or open a default
-screen. `initialize()` doesn't wait for the launch link, so its end doesn't mean that no link came.
+screen. `initialize()` doesn't wait for the launch link's details, so its end doesn't mean that no link came.
 
 **Or read the launch link once.** Skip the subscription above and call `getInitialLink()` after
 `initialize()` for the latest click on the launch URL. A later listener won't receive that click again.

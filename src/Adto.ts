@@ -550,7 +550,7 @@ export class AdtoSdk {
   // ============================================================
 
   /** Subscribe before `initialize()` to receive every open, including the launch.
-   *  Links come in the order they arrived; one whose details take over 4 seconds
+   *  Links come in the order they arrived; one whose details take over about 4 seconds
    *  comes without them. If no one is listening, the latest valid system click waits up to 60 seconds
    *  for the first listener. It is delivered asynchronously, once, unless
    *  `getInitialLink()` already returned it. In-app clicks are never held. */

@@ -15,6 +15,10 @@ switch in the dashboard (Integrations → Apple Ads) or pass a `collect` set wit
 native files. A JavaScript-only (OTA) update on an older binary does not include them. A
 JavaScript-only update already turns the token on.
 
+**`initialize()` no longer waits for the launch link's details.** If your app looked right after it
+for the link that `onLinkClick` had delivered, act in `onLinkClick` itself or await
+`getInitialLink()`.
+
 ### Changed
 
 - **The Apple Ads token is now on by default on iPhone**, so the dashboard shows which Apple Ads
@@ -40,7 +44,7 @@ JavaScript-only update already turns the token on.
   details did, so a slow launch link could send the app back after a later tap. Once the SDK has
   started, a link from `handleUrl` waits its turn too; `handleUrl` itself still returns as soon as
   that link is ready.
-- **A link waits at most 4 seconds for its details** (before, 30), then reaches `onLinkClick`
+- **A link waits up to about 4 seconds for its details** (before, 30), then reaches `onLinkClick`
   with `linkResolution` null, so route such a link by its `slug` or open a default screen.
   `resolveLink` is unchanged.
 - **`initialize()` no longer waits for the launch link's details**, so it can resolve before the
