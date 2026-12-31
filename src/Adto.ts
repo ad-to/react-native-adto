@@ -338,6 +338,9 @@ export class AdtoSdk {
   private lastDeviceId: string | null = null;
   private cachedHardware: HardwareInfo | null = null;
   private registeredThisProcess = false;
+  /** The follow-ups of an earlier launch's install have run (maybeLateClaim):
+   *  once per launch, also when the app disposes the SDK and starts it again. */
+  private lateClaimed = false;
   /** A paste-button link (with its read's mark) that came before the install id. */
   private pendingPaste: { link: PastedLink; generation: number } | null = null;
   private launchedFromHistory = false;
@@ -389,6 +392,8 @@ export class AdtoSdk {
    * listening for links. Call once, early; a failed call can be retried with
    * a corrected config. While a `dispose()` is still under way it waits for
    * it, hears no `url` event yet, and rejects if `dispose()` is called again.
+   * A `dispose()` during the start ends it: the promise resolves, and the SDK is
+   * off.
    */
   initialize(config: AdtoConfig): Promise<void> {
     if (this.disposing) {
@@ -415,6 +420,9 @@ export class AdtoSdk {
     // read, and the launch link reached the app before any tap.
     const launch = { ...this.linkArrival(), receivedAt: this.deps.now() };
     this.launchArrival = launch;
+    // Asked after each wait: a start that was disposed does nothing more, so it
+    // cannot run beside the next one or undo it.
+    const disposed = () => launch.disposals !== this.disposals;
     try {
       this.env = this.deps.environment();
       // Before the first wait: a link that arrives while the SDK starts must
@@ -426,6 +434,7 @@ export class AdtoSdk {
         );
       }
       await this.sdkState.load();
+      if (disposed()) return;
       // Until the app chooses with setEnabled, the config decides.
       this.sdkState.defaultEnabled = this.config.enabled;
       // A saved opt-out: what a killed launch or an older SDK left goes,
@@ -440,21 +449,26 @@ export class AdtoSdk {
             : '[Adto] The saved consent choice could not be read: nothing is sent until it can be, or until setEnabled is called again.',
         );
       } else if (this.sdkState.denied) await this.discardSaved();
+      if (disposed()) return;
       // Set before the links are read: the cold-start link must not be
       // refused as "not initialized".
       this.initialized = true;
       this.watchForeground();
       // The dashboard's settings before the registration reads them.
       await this.loadSdkConfig();
+      if (disposed()) return;
       await this.startTelemetry();
+      if (disposed()) return;
       // The cold-start link and the registration run concurrently: nothing
       // may delay the install POST.
       await Promise.all([this.setupLinking(launch), this.trackAppInstallIfNeeded()]);
+      if (disposed()) return;
       // Later launches: a referrer that was not definitive, an AdServices
       // token that was not ready. Background.
       void this.maybeLateClaim();
       this.log(`react-native-adto ${SDK_VERSION} initialized`);
     } catch (e) {
+      if (disposed()) return;
       this.initialized = false;
       this.linkSubscription?.remove();
       this.linkSubscription = null;
@@ -2193,13 +2207,14 @@ export class AdtoSdk {
    *  was not ready. */
   private async maybeLateClaim(): Promise<void> {
     const config = this.config;
-    if (!config || this.registeredThisProcess || !this.sdkState.enabled) return;
+    if (!config || this.registeredThisProcess || this.lateClaimed || !this.sdkState.enabled) return;
     const generation = this.consentGeneration;
     try {
       const state = this.installState.current;
       if (!state || state.status !== 'tracked') return;
       const installId = state.installId ?? this.trackedInstallId;
       if (!installId) return;
+      this.lateClaimed = true;
       if (this.isAndroid && !state.referrerClaimed && state.referrerLaunches < MAX_REFERRER_LAUNCHES) {
         await this.installState.bumpReferrerLaunches();
         const read = await readInstallReferrer({
