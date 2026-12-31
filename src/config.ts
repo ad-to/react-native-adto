@@ -35,7 +35,8 @@ export type AdtoCollection =
 export type AdtoAdvertisingId = {
   /** The IDFA or GAID; null when limited. */
   id: string | null;
-  /** The user limited ad tracking: only the flag is sent, never an id. */
+  /** The user limited ad tracking: only the flag is sent, never an id. A blank
+   *  `id` or one of zeros counts as limited too. */
   limited?: boolean;
 };
 

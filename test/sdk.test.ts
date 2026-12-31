@@ -1220,6 +1220,22 @@ describe('settings, diagnostics and identity', () => {
     expect(h.bodies('/api/v1/app-installs')[0]).toMatchObject({ ad_id: 'GAID-1', ad_tracking_limited: false });
   });
 
+  it.each([
+    ['of zeros', '00000000-0000-0000-0000-000000000000', undefined, true],
+    ['of zeros without dashes', '0'.repeat(32), undefined, true],
+    ['of zeros in blanks', ' 00000000-0000-0000-0000-000000000000\n', undefined, true],
+    ['that is empty', '', undefined, true],
+    ['of blanks', '  ', undefined, true],
+    ['in blanks', ' IDFA-1\n', 'IDFA-1', false],
+    ['that is missing', null, undefined, false],
+  ])("an app's own provider gives an advertising id %s", async (_name, id, sent, limited) => {
+    await sdk.initialize({ ...config, advertisingIdProvider: async () => ({ id, limited: false }) });
+    await h.settle();
+    const body = h.bodies('/api/v1/app-installs')[0];
+    expect(body.ad_id).toBe(sent);
+    expect(body.ad_tracking_limited).toBe(limited);
+  });
+
   it('an empty collect set sends no device tier and no ping', async () => {
     await sdk.initialize({ ...config, collect: [] });
     await h.settle();
@@ -1228,6 +1244,20 @@ describe('settings, diagnostics and identity', () => {
     expect(body.device_model).toBeUndefined();
     expect(body.os_version).toBe('16');
     expect(h.paths).not.toContain('POST /api/v1/device-ping');
+  });
+
+  it('a new start whose collect set leaves the device tier out sends no device id an earlier start read', async () => {
+    await sdk.initialize(config);
+    await h.settle();
+    await sdk.dispose();
+    h.requests = [];
+    await sdk.initialize({ ...config, collect: [] });
+    await sdk.trackEvent('a');
+    h.open('https://demo.adto.app/spring');
+    await h.settle();
+    await sdk.flush();
+    expect(h.paths).toEqual(expect.arrayContaining(['POST /api/v1/events', 'POST /api/v1/clicks', 'POST /api/v1/app-opens']));
+    expect(h.requests.filter((r) => /android-id-1/.test(r.body)).map((r) => r.path)).toEqual([]);
   });
 
   it('the display settings go only with the device tier; the UTC offset goes without it', async () => {

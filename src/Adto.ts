@@ -1,6 +1,7 @@
 import {
   collectsAdId,
   collectsDeviceTier,
+  type AdtoAdvertisingId,
   type AdtoCollection,
   type AdtoConfig,
   appleSearchAdsTokenSetting,
@@ -1916,8 +1917,7 @@ export class AdtoSdk {
     const clipboardP: Promise<ClipboardRead> = state.recoveredFrom
       ? Promise.resolve({ read: null, late: null })
       : (this.clipboardRead ??= this.readClipboardAdtoUrl(generation));
-    const adIdP =
-      config.advertisingIdProvider && collectsAdId(config) ? guard(() => config.advertisingIdProvider!()) : Promise.resolve(null);
+    const adIdP = guard(() => this.readAdvertisingId(config));
     // Decided once for the try: a refresh of the settings meanwhile can take
     // the token away (below), never ask for one that was not read.
     const wantsAsa = this.wantsAppleAdsToken(config);
@@ -2053,6 +2053,17 @@ export class AdtoSdk {
       clipboard: clipboard.read,
       asa,
     };
+  }
+
+  /** The advertising id from the app's provider, or null. A limited id is
+   *  never sent; only the limited flag is. A blank id or one of zeros is what a
+   *  platform gives when the user allows none, so it counts as limited. */
+  private async readAdvertisingId(config: ResolvedConfig): Promise<AdtoAdvertisingId | null> {
+    if (!config.advertisingIdProvider || !collectsAdId(config)) return null;
+    const read = await config.advertisingIdProvider();
+    if (read?.id == null) return read;
+    const id = read.id.trim();
+    return /^[0-]*$/.test(id) ? { id: null, limited: true } : { ...read, id };
   }
 
   /** Two attempts with jittered backoff; Retry-After honoured up to 10 s.
@@ -2314,9 +2325,10 @@ export class AdtoSdk {
   }
 
   private async deviceIdForTelemetry(): Promise<string | null> {
-    if (this.lastDeviceId) return this.lastDeviceId;
     const config = this.config;
+    // First: an earlier start, with another `collect`, may have read the id.
     if (!config || !collectsDeviceTier(config)) return null;
+    if (this.lastDeviceId) return this.lastDeviceId;
     const id = await guard(() => native.deviceId(config.persistDeviceId));
     if (id) this.lastDeviceId = id;
     return id;
