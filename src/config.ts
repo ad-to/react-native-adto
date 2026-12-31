@@ -16,8 +16,8 @@ export type AdtoCollection =
   | 'oemReferrers'
   /** The Apple Ads attribution token (AdServices, iOS 14.3+), which tells
    *  which Apple Ads campaign brought the install. On by default on iPhone, off
-   *  with the dashboard's Apple Ads switch or a `collect` set without it. The
-   *  switch takes effect once the SDK receives the setting; before then a
+   *  with the dashboard's Apple Ads switch (Integrations → Apple Ads) or a
+   *  `collect` set without it. The switch takes effect once the SDK receives the setting; before then a
    *  token may be sent, which the server discards when the switch is off. To
    *  prevent it even on the first launch, pass a `collect` set without this.
    *  By default only a new install sends it; a phone that had the app before

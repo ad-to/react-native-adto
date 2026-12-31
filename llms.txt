@@ -71,10 +71,10 @@ type AdtoConfig = {
 | `deviceTier` | Device id (IDFV / `ANDROID_ID`), model, manufacturer, CPU, OS build, screen, connectivity, carrier; the text size and Increase Contrast settings (iOS only), dark mode and reduce motion (iOS and Android); a device ping on the first start of each day (the server keeps one row per device per day) | Device ID (analytics and app functionality, linked); Product Interaction; Other Data Types | Device or other IDs; App activity |
 | `pasteboard` | A copied AdTo link that names a click, read once at first launch | None (no required-reason API); iOS 16+ shows the paste alert | None; Android 12+ shows the clipboard notice |
 | `oemReferrers` | The Huawei, Samsung, Xiaomi and vivo store referrers (Android) | Not applicable | None of its own |
-| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Apps → your app → Integrations) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
+| `appleSearchAdsToken` | The AdServices attribution token (iOS 14.3+), on by default; no IDFA, no prompt. Off with the Apple Ads switch in the dashboard (Integrations → Apple Ads) or a `collect` set without it | Advertising Data (analytics and developer advertising, linked, not tracking) | Not applicable |
 | `adId` | The id from `advertisingIdProvider` | Device ID used for tracking; the ATT prompt | Advertising ID; the `AD_ID` permission |
 
-Without `collect`: the device tier on, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard's Apps page (else the token on, the pasteboard on iOS only, OEM referrers on), the advertising id only with a provider.
+Without `collect`: the device tier on, the Apple Ads token, the pasteboard and OEM referrers as set on the dashboard (else the token on, the pasteboard on iOS only, OEM referrers on), the advertising id only with a provider.
 
 To prevent the SDK from reading or sending the token even on the first launch, pass `collect` without `appleSearchAdsToken`. The dashboard switch takes effect once the SDK receives the setting. Before then, the SDK may send a token, which the server discards when the switch is off. By default only a new install sends the token; a phone that had the app before does so only when `collect` names it.
 
