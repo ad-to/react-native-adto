@@ -36,6 +36,23 @@ JavaScript-only update already turns the token on.
     first launch, a later launch sends it.
   - On iOS 16.1 to 16.5 reading the token resets SKAdNetwork conversion values set before it. There
     only the first try of a new install reads it, unless `collect` names it.
+- **`onLinkClick` gets links in the order they were opened.** Before, each arrived when its own
+  details did, so a slow launch link could send the app back after a later tap. Once the SDK has
+  started, a link from `handleUrl` waits its turn too; `handleUrl` itself still returns as soon as
+  that link is ready.
+- **A link waits at most 4 seconds for its details** (before, 30), then reaches `onLinkClick`
+  with `linkResolution` null, so route such a link by its `slug` or open a default screen.
+  `resolveLink` is unchanged.
+- **`initialize()` no longer waits for the launch link's details**, so it can resolve before the
+  link reaches `onLinkClick`. If your app takes the end of `initialize()` as "no link came", change
+  that: subscribe before `initialize()`, as before, or read `getInitialLink()`.
+- **`flush()`, `logout()` and `dispose()` wait for a send already on its way**, as in the
+  Flutter SDK. Before, they returned at once. On a very slow network this can take over a
+  minute, so don't hold your sign-out screen for `logout()`.
+- **`logout()` forgets the customer at once**, so an event tracked right after it, without
+  awaiting it, no longer carries the old customer.
+- **A first launch waits up to 2.5 seconds for the app settings** (before, 1.5), and a slower
+  answer is now saved instead of given up.
 
 ### Added
 
@@ -43,17 +60,44 @@ JavaScript-only update already turns the token on.
 
 ### Fixed
 
-- **A store referrer or Apple Ads token sent after the registration could be lost.** An answer
-  without an install id, such as a JSON answer from a proxy or gateway on the way, counted as
-  AdTo's. The referrer or token is now sent again at a later launch.
 - **The iOS privacy manifest did not list all that the SDK sends.** New in it: Coarse Location (the
   place AdTo finds from the IP address; the SDK never asks for the location), Product Interaction,
   Other Diagnostic Data and Other Data Types. Your app's events (Other Usage Data) are now marked as
   linked to the user. Device ID and User ID now also name App Functionality. The SDK sends nothing
   new, but compare your App Store privacy answers with the list.
-- **An answer that is not AdTo's could end the registration of an install.** A 2xx without an
-  install id counted as registered, and a 404 without AdTo's request id ended the retries of a late
-  store referrer or Apple Ads token. Both are now tried again.
+- **A tap could go unclaimed when the answer to the first registration was lost.** The server
+  answers a later try with its first verdict and does not read what came with that try. A store
+  referrer, copied link or Meta referrer that only the later try had is now claimed after it, in
+  one claim that the server reads as it reads a registration.
+- **An answer that is not AdTo's, such as one from a proxy or gateway on the way, could end the
+  registration of an install or lose a late store referrer or Apple Ads token.** A 2xx without an
+  install id counted as AdTo's, and so did a 404 without AdTo's request id for a late referrer or
+  token. All are now sent again, a late one at a later launch.
+- **A Wi-Fi sign-in page could take or discard events.** An answer that is not AdTo's (it has no
+  `x-request-id`) counted as sent when it was a 2xx, and dropped the batch when it was a 4xx. The
+  events now stay queued for the next send. A refusal by AdTo still drops them.
+- **A failed send of events was repeated for every new event.** From 20 waiting events on, each
+  one sent the batch again: 60 events without a connection made 41 requests. After a send that
+  failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
+  sends at once.
+- **A link that arrived while the SDK was starting was lost.** It is now delivered after the
+  launch link.
+- **A listener missed the launch link when the app also called `getInitialLink()` early.** While
+  the SDK starts, `getInitialLink()` now waits for the start to take the link in, so listeners
+  get it too.
+- **A no and then a yes while events were on their way** left the new events waiting up to 30
+  seconds. They now go as soon as that send ends.
+- **A purchase whose `revenue` was NaN or infinite was sent** without an amount. It now tracks
+  nothing, with a warning when debug logging is on.
+- **`dispose()` while the SDK was starting broke the next `initialize()`**, as React's StrictMode
+  does in development: both starts failed and the SDK stayed off. `dispose()` now ends the first
+  start, whose promise resolves. An `initialize()` during a `dispose()` waits for it instead of
+  being refused; if `dispose()` is called again meanwhile, that start rejects and the SDK stays off.
+- **An answer to a request sent before an opt-out could register the install again** after a
+  later yes.
+- **Android: `initialize()` never finished when the app started without a screen** (a background
+  push) until the user opened the app.
+- **App settings that arrived after `setEnabled(false)` were saved.** They are now ignored.
 - **Android: the Samsung Galaxy Store referrer was never read.** The SDK asked for class names
   that Samsung's library does not have. This concerns only apps that add the store's library. A
   Galaxy Store that refuses the read ends it as `error` without affecting the app, and a slow
@@ -79,6 +123,16 @@ JavaScript-only update already turns the token on.
 - **Android: a store that was slow on the first launch was not asked again.** When the store that
   installed the app has not answered (`timeout`, `service_unavailable` or `error`), later
   launches read again, at most five times.
+- **A link pasted with `AdtoPasteButton` was never claimed** when `setEnabled(false)` and then
+  `setEnabled(true)` came while the first registration was on its way, and the paste after them.
+  It is now claimed when that registration is answered.
+- **On an account with several apps, `createLink` and `createReferralLink` made the link for the
+  oldest one.** Both now send `package_name` and `platform`. When the dashboard has that package
+  name or bundle ID, a new link belongs to the app that made it; otherwise it still goes to the
+  oldest app. `appId` still wins.
+- **`diagnostics()` said that a link host the user had chosen by hand opens the browser.** On
+  Android its links open the app, on that phone only, unless opening supported links is turned
+  off for the app, and the warning now says so.
 
 ## [1.2.0] - 2026-12-25
 
