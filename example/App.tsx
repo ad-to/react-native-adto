@@ -10,26 +10,57 @@ const linkRootDomain = process.env.EXPO_PUBLIC_ADTO_LINK_ROOT_DOMAIN || undefine
 
 type Screen = 'home' | 'product' | 'invite';
 
+const clock = (at: Date) => `${at.toTimeString().slice(0, 8)}.${String(at.getMilliseconds()).padStart(3, '0')}`;
+
+// Every line is on the screen and in the device's log (adb logcat -s ReactNativeJS, Console.app).
+let show = (_line: string) => {};
+const note = (text: string) => {
+  const line = `${clock(new Date())} ${text}`;
+  console.log(`[example] ${line}`);
+  show(line);
+};
+
+// To see what the SDK sends and when: each request, with the events in a batch. Never the key or a body.
+const send = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const path = /\/api\/v1\/[^?]*/.exec(String(input))?.[0];
+  if (!path) return send(input, init);
+  const events =
+    path.endsWith('/events') && typeof init?.body === 'string' ? (JSON.parse(init.body).events as Record<string, string>[]) : [];
+  const what = `${path.slice('/api/v1/'.length)}${events.length ? ` [${events.map((e) => e.event_name ?? e.type).join(', ')}]` : ''}`;
+  try {
+    const answer = await send(input, init);
+    note(`request ${what}: ${answer.status}`);
+    return answer;
+  } catch (e) {
+    note(`request ${what}: no answer`);
+    throw e;
+  }
+};
+
 export default function App() {
   const [status, setStatus] = useState('starting');
   const [verdict, setVerdict] = useState<AdtoAppInstallResponse | null>(null);
   const [lastClick, setLastClick] = useState<AdtoLinkClick | null>(null);
   const [screen, setScreen] = useState<Screen>('home');
   const [log, setLog] = useState<string[]>([]);
-  const note = (line: string) => setLog((l) => [`${new Date().toLocaleTimeString()} ${line}`, ...l].slice(0, 20));
 
   useEffect(() => {
+    show = (line) => setLog((l) => [line, ...l].slice(0, 60));
     if (!apiKey) {
       setStatus('Set EXPO_PUBLIC_ADTO_API_KEY to an SDK key (adto_pub_…) and restart.');
       return;
     }
     // Subscribe before initialize. If nothing was listening, the first listener
     // can still get the launch link within 60 seconds unless a newer tap replaces it.
+    let links = 0;
     const clicks = Adto.onLinkClick((click) => {
       setLastClick(click);
       // Route on the link: adto_deeplink first, then the link's own deep-link path.
       const route = click.clickParams?.deepLink ?? click.linkResolution?.iosDeepLinkPath ?? null;
-      note(`opened by /${click.slug}${route ? ` → ${route}` : ''}`);
+      note(
+        `link ${++links}: /${click.slug}${route ? ` → ${route}` : ''}, arrived ${clock(click.receivedAt)}, ${click.linkResolution ? 'with' : 'without'} details`,
+      );
       if (route?.startsWith('products/')) setScreen('product');
     });
     const installs = Adto.onAppInstalled((v) => {
@@ -37,8 +68,12 @@ export default function App() {
       note(v.matched ? `install credited to /${v.slug} (${v.matchSource}, ${v.matchConfidence})` : 'organic install');
       if (v.deepLink?.startsWith('products/')) setScreen('product');
     });
+    const started = Date.now();
     Adto.initialize({ apiKey, baseUrl, linkRootDomain, enableDebugLogging: __DEV__ })
-      .then(() => setStatus('ready'))
+      .then(() => {
+        note(`initialize took ${Date.now() - started} ms`);
+        setStatus('ready');
+      })
       .catch((e: unknown) => setStatus(`initialize failed: ${String(e)}`));
     return () => {
       clicks.remove();
@@ -104,11 +139,11 @@ export default function App() {
             />
             <Button
               label="purchase"
-              onPress={act('purchase sent', () =>
+              onPress={act('purchase queued', () =>
                 Adto.trackConversion({ revenue: 4.99, currency: 'EUR', transactionId: `T${Date.now()}`, store: 'app_store' }),
               )}
             />
-            <Button label="custom" onPress={act('level_up sent', () => Adto.trackEvent('level_up', { level: 3 }))} />
+            <Button label="custom" onPress={act('level_up queued', () => Adto.trackEvent('level_up', { level: 3 }))} />
             <Button label="flush" onPress={act('flushed', () => Adto.flush())} />
           </View>
         </Section>
