@@ -112,17 +112,20 @@ export function withUrlScheme<T extends Record<string, unknown>>(infoPlist: T, s
 }
 
 const AD_REPORT_ADDRESS = 'https://adto.app';
+/** Apple uses only the domain of the address. So AdTo's is every https address
+ *  on adto.app or a host below it, whatever else is in it. The SDK has the same
+ *  rule (src/internal/adReportEndpoint.ts). */
+const ADTO_AD_REPORTS = /^\s*https:\/\/([a-z0-9_-]+\.)*adto\.app(:\d+)?([/?#].*)?\s*$/i;
 /** Each key is for one of Apple's two frameworks and takes one address. */
 const AD_REPORT_KEYS = { NSAdvertisingAttributionReportEndpoint: 'SKAdNetwork', AttributionCopyEndpoint: 'AdAttributionKit' };
 
 type KeyState = 'empty' | 'adto' | 'other';
 
-/** Whose address is under [key]. The SDK has the same rule
- *  (src/internal/adReportEndpoint.ts). A value that is no text is not ours. */
+/** Whose address is under [key]. A value that is no text is not ours. */
 function adReportKeyState(infoPlist: Record<string, unknown>, key: string): KeyState {
   const value = infoPlist[key];
   if (value == null || (typeof value === 'string' && value.trim() === '')) return 'empty';
-  return typeof value === 'string' && [AD_REPORT_ADDRESS, `${AD_REPORT_ADDRESS}/`].includes(value.toLowerCase()) ? 'adto' : 'other';
+  return typeof value === 'string' && ADTO_AD_REPORTS.test(value) ? 'adto' : 'other';
 }
 
 /**

@@ -34,7 +34,7 @@ import {
   timezoneOffset,
   utcOffsetMinutes,
 } from './internal/environment';
-import { type AdReportEndpoint, adReportEndpoint, adReportHint } from './internal/adReportEndpoint';
+import { adReportEndpoint, adReportHint } from './internal/adReportEndpoint';
 import { attributionTokenResetsConversionValues } from './internal/attributionToken';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
@@ -1302,20 +1302,19 @@ export class AdtoSdk {
     }
   }
 
-  /** Where the Info.plist lets Apple send copies of its ad reports. Null on
+  /** What the Info.plist has for Apple's copies of its ad reports. Null on
    *  Android, and when it could not be read. */
-  private async readAdReportEndpoint(): Promise<AdReportEndpoint | null> {
+  private async readAdReportEndpoints(): Promise<Record<string, string> | null> {
     if (!this.isIOS) return null;
-    const keys = await guard(() => native.adReportEndpoints(), INFO_PLIST_TIMEOUT_MS);
-    return keys && adReportEndpoint(keys);
+    return (await guard(() => native.adReportEndpoints(), INFO_PLIST_TIMEOUT_MS)) ?? null;
   }
 
   /** What is missing for Apple's ad reports, for an account that has begun
    *  their setup. Null when nothing is, or nobody knows. */
   private async adReportsHint(server: AdtoSdkConfig | null): Promise<string | null> {
     if (!server?.appleAdReports || !server.appleAdReportsEndpoint?.trim()) return null;
-    const endpoint = await this.readAdReportEndpoint();
-    return endpoint && adReportHint(endpoint);
+    const keys = await this.readAdReportEndpoints();
+    return keys && adReportHint(keys);
   }
 
   /** Logs [adReportsHint], for settings that are new in this launch. Nobody
@@ -1967,7 +1966,7 @@ export class AdtoSdk {
     const wantsAsa = this.wantsAppleAdsToken(config);
     const asaP = wantsAsa ? this.readAppleAdsToken(config, state) : Promise.resolve(null);
 
-    const adReportEndpointP = this.readAdReportEndpoint();
+    const adReportEndpointsP = this.readAdReportEndpoints();
 
     const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken, adReports] =
       await Promise.all([
@@ -1982,7 +1981,7 @@ export class AdtoSdk {
         clipboardP,
         adIdP,
         asaP,
-        adReportEndpointP,
+        adReportEndpointsP,
       ]);
     if (deviceId) this.lastDeviceId ??= deviceId;
     const tier = deviceTier ? hardware : null;
@@ -2086,7 +2085,7 @@ export class AdtoSdk {
       asa.wanted = wantsAsa && this.wantsAppleAdsToken(config);
       asa.sent = asa.wanted && !!asaToken;
       put('asa_token', asa.wanted ? asaToken : null);
-      put('apple_ad_reports_endpoint', adReports);
+      put('apple_ad_reports_endpoint', adReports && adReportEndpoint(adReports));
       put('ad_id', adId && !adId.limited ? adId.id : null);
       put('ad_tracking_limited', adId ? (adId.limited ?? false) : null);
       return b;

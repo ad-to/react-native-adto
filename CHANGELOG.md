@@ -17,7 +17,8 @@ All notable changes to react-native-adto are documented here. The format follows
   prints once in each launch what to add, or that another tool gets the reports. It does so with
   `enableDebugLogging` only. `diagnostics()` has the same text in its warnings.
 - The registration of an install says whether the lines are there, in the new field
-  `apple_ad_reports_endpoint` (iOS): `adto`, `other` or `none`. Another address is never sent.
+  `apple_ad_reports_endpoint` (iOS): `adto` (both lines), `partial` (one of the two), `other` or
+  `none`. Another address is never sent.
 - `appleAdReports` and `appleAdReportsEndpoint` in `AdtoSdkConfig`, which `diagnostics()` returns.
 
 All of this takes a new native build. A JavaScript-only (OTA) update says nothing about the lines.

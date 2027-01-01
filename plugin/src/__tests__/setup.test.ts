@@ -1,4 +1,5 @@
 import { adReportWarnings, resolveProps, withAdReportEndpoints, withAppLinkFilters, withAssociatedDomains, withUrlScheme } from '../setup';
+import { ADTO_ADDRESSES, OTHER_ADDRESSES } from '../../../test/adReportAddresses';
 
 const manifest = () => ({
   manifest: {
@@ -107,13 +108,13 @@ describe("the lines for Apple's ad reports", () => {
     expect(adReportWarnings(once)).toEqual([]);
   });
 
-  it.each(['https://adto.app/', 'https://AdTo.app'])('leaves %s as it is, without a warning', (address) => {
+  it.each(ADTO_ADDRESSES)('leaves %j as it is, without a warning', (address) => {
     const plist = { [SKAN]: address, [AAK]: address };
     expect(withAdReportEndpoints(plist)).toEqual(plist);
     expect(adReportWarnings(plist)).toEqual([]);
   });
 
-  it.each([OTHER, 'https://adto.app.example.com', 'http://adto.app', 7, ['https://adto.app']])(
+  it.each([...OTHER_ADDRESSES, 7, true, ['https://adto.app'], { a: 'https://adto.app' }])(
     'leaves another value as it is, and warns for each key: %j',
     (value) => {
       const plist = { [SKAN]: value, [AAK]: value };

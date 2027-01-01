@@ -429,6 +429,9 @@ and AdAttributionKit. To have them sent to AdTo, the app's `Info.plist` has to n
 ["react-native-adto", { "username": "acme", "scheme": "acme", "appleAdReports": true }]
 ```
 
+Turning the option off again removes the lines only when `expo prebuild` makes the `ios` folder anew.
+Newer Expo versions do that by default. With an older one, run `expo prebuild --clean`.
+
 **Bare React Native:** add these lines to your target's `Info.plist`, at the top level:
 
 ```xml
@@ -438,14 +441,17 @@ and AdAttributionKit. To have them sent to AdTo, the app's `Info.plist` has to n
 <string>https://adto.app</string>
 ```
 
+- **You need both lines.** Each one is for another of Apple's two frameworks, so with one of them AdTo
+  gets only a part of the reports.
 - **Each key takes one address.** When another tool's address is there, the plugin leaves it and
   prints a warning. To replace it, set the key to `https://adto.app` under `ios.infoPlist` in your
-  app config. That stops the reports to that tool.
+  app config. If a plugin of that tool writes the address, remove that setting too: it would write it
+  again. Replacing the address stops the reports to that tool.
 - **Apple sends nothing until the app has set its conversion value once.** This SDK does not do that
   yet, so for now another SDK or your own code has to.
 - **The SDK can tell you when the lines are missing.** When you have begun the setup in the
-  dashboard, it prints them once in each launch with `enableDebugLogging: true`, and
-  `diagnostics()` lists them.
+  dashboard, it prints what is missing once in each launch with `enableDebugLogging: true`, and
+  `diagnostics()` lists it.
 
 ## Testing
 

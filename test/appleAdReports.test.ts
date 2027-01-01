@@ -9,10 +9,10 @@ const SETTINGS_FILE = '.adto_sdk_config.json';
 const INSTALLS = '/api/v1/app-installs';
 const ADTO = { NSAdvertisingAttributionReportEndpoint: 'https://adto.app', AttributionCopyEndpoint: 'https://adto.app' };
 const FOREIGN = { NSAdvertisingAttributionReportEndpoint: 'https://tool.example.com' };
-const LINES = `<key>NSAdvertisingAttributionReportEndpoint</key>
-<string>https://adto.app</string>
-<key>AttributionCopyEndpoint</key>
-<string>https://adto.app</string>`;
+const line = (key: string) => `<key>${key}</key>\n<string>https://adto.app</string>`;
+const SKAN = 'NSAdvertisingAttributionReportEndpoint';
+const AAK = 'AttributionCopyEndpoint';
+const LINES = `${line(SKAN)}\n${line(AAK)}`;
 const WANTED = { apple_ad_reports: true, apple_ad_reports_endpoint: 'https://adto.app' };
 
 let h: Harness;
@@ -68,6 +68,8 @@ const install = () => {
 describe('the install', () => {
   it.each([
     ['adto', ADTO],
+    ['partial', { ...ADTO, ...FOREIGN }],
+    ['partial', { [AAK]: 'https://adto.app' }],
     ['other', FOREIGN],
     ['none', {}],
   ])('says "%s"', async (word, keys) => {
@@ -147,8 +149,44 @@ describe('the hint', () => {
     expect(printed.join()).not.toContain('tool.example.com');
   });
 
-  it('is not there when one key has the address of AdTo', async () => {
-    endpoints = { ...FOREIGN, AttributionCopyEndpoint: 'https://adto.app/' };
+  it.each([
+    [SKAN, { [AAK]: 'https://adto.app' }],
+    [AAK, { [SKAN]: 'https://adto.app', [AAK]: ' ' }],
+  ])('has only the line that is missing: %s', async (missing, keys) => {
+    endpoints = keys as Record<string, string>;
+    answer();
+    await launch();
+    expect(hints()).toHaveLength(1);
+    const [hint] = hints();
+    expect(hint).toContain('only in part');
+    expect(hint).toContain(`\n${line(missing)}\n`);
+    expect(hint).not.toContain(missing === SKAN ? AAK : SKAN);
+    expect(hint).toContain('"appleAdReports": true');
+    expect(hint).toContain("your target's Info.plist");
+    expect(hint).toContain('dashboard');
+    expect(hint).not.toContain('tool');
+    expect((await sdk.diagnostics()).warnings).toHaveLength(1);
+  });
+
+  it('says who gets the other part, and how to change that', async () => {
+    endpoints = { ...ADTO, ...FOREIGN };
+    answer();
+    await launch();
+    expect(hints()).toHaveLength(1);
+    const [hint] = hints();
+    expect(hint).toContain('only in part');
+    expect(hint).toContain('another tool gets these reports');
+    expect(hint).toContain("stops that tool's reports");
+    expect(hint).toContain(`\n${line(SKAN)}\n`);
+    expect(hint).not.toContain(AAK);
+    expect(hint).toContain('dashboard');
+    // The option leaves another address as it is, so it does not help here.
+    expect(hint).not.toContain('appleAdReports');
+    expect(printed.join()).not.toContain('tool.example.com');
+  });
+
+  it('is not there when both keys have the address of AdTo', async () => {
+    endpoints = { ...ADTO, AttributionCopyEndpoint: 'https://www.adto.app/' };
     answer();
     await launch();
     expect(hints()).toEqual([]);
@@ -203,6 +241,18 @@ describe('the hint', () => {
     await cached(WANTED, 2 * 3_600_000);
     answer({ apple_ad_reports_endpoint: null });
     await launch();
+    expect(hints()).toEqual([]);
+  });
+
+  it('is not there for an answer that comes after a no', async () => {
+    // Old settings: the start does not wait for the new ones.
+    await cached({}, 2 * 3_600_000);
+    let give = (_: { body: string }) => {};
+    h.answer = async (r) => (r.path === SETTINGS ? new Promise<{ body: string }>((resolve) => (give = resolve)) : undefined);
+    await launch();
+    await sdk.setEnabled(false);
+    give({ body: JSON.stringify({ app_id: 'app-1', ...WANTED }) });
+    await h.settle();
     expect(hints()).toEqual([]);
   });
 
