@@ -61,6 +61,9 @@ for the link that `onLinkClick` had delivered, act in `onLinkClick` itself or aw
 ### Added
 
 - `AdtoSdkConfig.appleAdsToken`, also in `diagnostics().serverConfig`.
+- **Expo SDK 59 (React Native 0.89).** New Expo 59 apps build iOS with Swift Package Manager, and
+  `expo prebuild` stopped there with "declares native linkage in its podspec". The package now
+  ships a `Package.swift` for it. Apps that build with CocoaPods see no change.
 
 ### Fixed
 

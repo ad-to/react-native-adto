@@ -64,6 +64,7 @@
     "ios/*.swift",
     "ios/Shared",
     "ios/PrivacyInfo.xcprivacy",
+    "Package.swift",
     "expo-module.config.json",
     "llms.txt",
     "doc",
