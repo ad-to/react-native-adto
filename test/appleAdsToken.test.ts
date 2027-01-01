@@ -529,6 +529,20 @@ describe('an answer from something in between', () => {
     expect(savedInstall().asa_claimed).toBe(true);
   });
 
+  it.each(['{"ok":true}', '{"install_id":" "}'])('%s does not settle a late token', async (body) => {
+    saved('tracked', { asa_owed: true });
+    h.answer = async (r) => (r.path.endsWith('/claim') ? { body, headers: { 'x-request-id': 'r' } } : undefined);
+    await launch();
+    expect(claims()).toHaveLength(1);
+    expect(savedInstall().asa_owed).toBe(true);
+    expect(savedInstall().asa_claimed).toBe(false);
+    h.answer = null;
+    await close();
+    await launch();
+    expect(claims()).toHaveLength(1);
+    expect(savedInstall()).not.toHaveProperty('asa_owed');
+  });
+
   it('a 404 settles a late token only when the server sent it', async () => {
     saved('tracked', { asa_owed: true });
     let headers = { 'x-request-id': '' };

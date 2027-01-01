@@ -10,8 +10,8 @@
 
 [![npm](https://img.shields.io/npm/v/react-native-adto?label=react-native-adto&style=flat-square)](https://www.npmjs.com/package/react-native-adto)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
-![Expo SDK 57 and 58](https://img.shields.io/badge/Expo-SDK%2057%20%7C%2058-000020?style=flat-square&logo=expo&logoColor=white)
-![React Native 0.86 to 0.88](https://img.shields.io/badge/React%20Native-0.86%20to%200.88-61DAFB?style=flat-square&logo=react&logoColor=white)
+![Expo SDK 57 to 59](https://img.shields.io/badge/Expo-SDK%2057%20to%2059-000020?style=flat-square&logo=expo&logoColor=white)
+![React Native 0.86 to 0.89](https://img.shields.io/badge/React%20Native-0.86%20to%200.89-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
 ![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
 [![Documentation](https://img.shields.io/badge/Docs-docs.adto.app-141414?style=flat-square)](https://docs.adto.app/react-native/)
@@ -37,7 +37,7 @@ npx expo install react-native-adto
 
 You need:
 
-- Expo SDK 57 or 58, or React Native 0.86 to 0.88 with
+- Expo SDK 57 to 59, or React Native 0.86 to 0.89 with
   [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/) (`npx install-expo-modules`
   in a bare app).
 - iOS 16.4+ and Android 7+ (API 24).
@@ -146,6 +146,10 @@ function routeClick(click: AdtoLinkClick) {
 
 Adto.onLinkClick(routeClick);
 ```
+
+Links come in the order they were opened. A link waits up to about 4 seconds for its details, then comes
+with `linkResolution` null: route it by `clickParams?.deepLink` or its `slug`, or open a default
+screen. `initialize()` doesn't wait for the launch link's details, so its end doesn't mean that no link came.
 
 **Or read the launch link once.** Skip the subscription above and call `getInitialLink()` after
 `initialize()` for the latest click on the launch URL. A later listener won't receive that click again.
@@ -262,8 +266,11 @@ await Adto.trackEvent('level_up', { level: 3 });
 await Adto.trackScreenView('product', { id: 42 });
 
 await Adto.flush(); // send now
-await Adto.logout(); // send now, then forget the user
+await Adto.logout(); // forget the user and send what is queued
 ```
+
+`flush()`, `logout()` and `dispose()` wait for a send already on its way. On a very slow network that
+can take over a minute, so don't hold your sign-out screen for `logout()`.
 
 An identical `identify` is skipped, and the first one on a new install is the user's signup lead.
 Never pass a placeholder such as `"N/A"`; use `user.phone ?? undefined` when a field can be
@@ -295,8 +302,9 @@ await Adto.setEnabled(true);
 
 Until the user's first choice, the SDK sends nothing on its own and never reads the pasteboard:
 events (including `identify`) wait on the phone for up to 7 days, up to 10 link reports wait in
-memory, and `setEnabled(true)` sends them and registers the install. Calls your app makes itself,
-such as `createLink()`, still go out.
+memory, and `setEnabled(true)` sends them and registers the install. The first time, the install
+waits up to 2.5 seconds for your dashboard settings, so a pasteboard or Apple Ads switch that is
+off there counts. Calls your app makes itself, such as `createLink()`, still go out.
 
 `enabled: false` only sets the starting value. The user's choice from `setEnabled` is saved on
 the phone and wins over `enabled` on every later launch.
@@ -388,7 +396,7 @@ The SDK sends:
 - **The tapped link:** from the store on Android, or the copied link on iOS.
 - **The Apple Ads token (iPhone):** AdTo asks Apple with it which of your Apple Ads campaigns
   brought the install. It is on by default and shows no prompt. To turn it off, use the
-  **Apple Ads** switch in Dashboard → Apps → your app → Integrations, or pass a `collect` set
+  **Apple Ads** switch in Dashboard → Integrations → Apple Ads, or pass a `collect` set
   without `appleSearchAdsToken`. To prevent the SDK from reading or sending the token even on the
   first launch, pass that `collect` set: the dashboard switch takes effect once the SDK receives
   the setting. Before then, the SDK may send a token, which the server discards when the switch is
@@ -398,7 +406,10 @@ The SDK sends:
 
 It **never** reads the advertising id (IDFA or GAID), so you don't need the App Tracking
 Transparency prompt. If you want the advertising id on the install, read it yourself and pass it
-through `advertisingIdProvider`.
+through `advertisingIdProvider`. Google Play's
+[rules on using the advertising ID together with persistent identifiers](https://support.google.com/googleplay/android-developer/answer/9857753)
+such as `ANDROID_ID` then apply to your app; a `collect` set without `'deviceTier'` stops the SDK
+from sending `ANDROID_ID`. The list is exact: name `'adId'` and every other part you keep.
 
 You can turn each part off with `collect`, and `setEnabled(false)` stops everything. The iOS
 privacy manifest is bundled. On Android the library adds two permissions that show no prompt:
@@ -422,9 +433,15 @@ In debug builds, also set `testEnvironment: true` in the config plugin (bare Rea
 
 To test a fresh install:
 
-1. Delete the app (iOS), or run `adb shell pm clear <package>` (Android).
+1. Delete the app from the phone. On Android, `adb shell pm clear <package>` is not enough:
+   Google Play keeps the original install's referrer until the app is installed again.
 2. Tap one of your AdTo links.
-3. Install and open the app (a development build, not Expo Go). `onAppInstalled` fires.
+3. Install the app again and open it (a development build, not Expo Go). `onAppInstalled` fires.
+
+On a phone that had the app before, AdTo normally counts this as a reinstall (`isReinstall`),
+which can still match the link. For an Android phone to count as new,
+[erase it in the dashboard](https://docs.adto.app/dashboard/installs/) before you install again.
+An iPhone remembers the app in its Keychain, so use one that never had it.
 
 You get `matched: true` only when an exact signal reaches the app. On Android, that is the app
 installed from Google Play through the link (an app that was not installed through the link has
@@ -436,7 +453,7 @@ what is wrong:
 
 ```ts
 const report = await Adto.diagnostics();
-report.warnings; // e.g. "Android App Links: go.acme.com is none, not verified, so links open the browser."
+report.warnings; // e.g. "Android App Links: go.acme.com is not verified, so its links open the browser."
 ```
 
 It compares the bundle ID or package, the iOS URL scheme, App Links verification per host, and

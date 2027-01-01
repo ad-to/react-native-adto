@@ -16,14 +16,17 @@ export type AdtoCollection =
   | 'oemReferrers'
   /** The Apple Ads attribution token (AdServices, iOS 14.3+), which tells
    *  which Apple Ads campaign brought the install. On by default on iPhone, off
-   *  with the dashboard's Apple Ads switch or a `collect` set without it. The
-   *  switch takes effect once the SDK receives the setting; before then a
-   *  token may be sent, which the server discards when the switch is off. To
+   *  with the dashboard's Apple Ads switch (Integrations → Apple Ads) or a
+   *  `collect` set without it. The switch takes effect once the SDK receives
+   *  the setting; before then a token may be sent, which the server discards
+   *  when the switch is off. To
    *  prevent it even on the first launch, pass a `collect` set without this.
    *  By default only a new install sends it; a phone that had the app before
    *  does so only when `collect` names it. No IDFA, no prompt. Apple:
    *  Advertising Data, linked to the user, used for analytics and developer
-   *  advertising, not for tracking. Android has no such token. */
+   *  advertising. The SDK itself uses none of it for tracking. If you connect
+   *  an ad network in the dashboard, check your App Store answers for that
+   *  too. Android has no such token. */
   | 'appleSearchAdsToken'
   /** The advertising id, through `AdtoConfig.advertisingIdProvider`. */
   | 'adId';
@@ -32,7 +35,8 @@ export type AdtoCollection =
 export type AdtoAdvertisingId = {
   /** The IDFA or GAID; null when limited. */
   id: string | null;
-  /** The user limited ad tracking: only the flag is sent, never an id. */
+  /** The user limited ad tracking: only the flag is sent, never an id. A blank
+   *  `id` or one of zeros counts as limited too. */
   limited?: boolean;
 };
 
