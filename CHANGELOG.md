@@ -4,6 +4,24 @@ All notable changes to react-native-adto are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`appleAdReports: true` in the Expo config plugin (iOS).** Apple can send AdTo copies of the reports
+  that ad networks get about your installs, when the app's `Info.plist` names AdTo's address.
+  `expo prebuild` now writes the two lines for you. The option is off by default. A key that has
+  another address stays as it is, and the build prints a warning. The README has
+  [the option and the lines](README.md#apples-ad-reports).
+- **A hint when these lines are missing (iOS).** For an account that has begun this setup, the SDK
+  prints once in each launch what to add, or that another tool gets the reports. It does so with
+  `enableDebugLogging` only. `diagnostics()` has the same text in its warnings.
+- The registration of an install says whether the lines are there, in the new field
+  `apple_ad_reports_endpoint` (iOS): `adto`, `other` or `none`. Another address is never sent.
+- `appleAdReports` and `appleAdReportsEndpoint` in `AdtoSdkConfig`, which `diagnostics()` returns.
+
+All of this takes a new native build. A JavaScript-only (OTA) update says nothing about the lines.
+
 ## [1.3.0] - 2026-12-31
 
 **Read this before you update an iPhone app: the Apple Ads token is now on by default.** While it

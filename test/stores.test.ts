@@ -292,6 +292,8 @@ describe('the SDK settings cache', () => {
         fbAppId: null,
         oemStoreReferrers: true,
         appleAdsToken: false,
+        appleAdReports: true,
+        appleAdReportsEndpoint: null,
         readClipboardOnInstall: null,
         iosTapToStore: false,
         iosAppScheme: null,

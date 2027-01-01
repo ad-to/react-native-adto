@@ -135,6 +135,7 @@ class Run {
     const h = (this.harness = new Harness());
     h.os = this.platform;
     h.deviceId = 'device-1';
+    h.native.getAdReportEndpoints = async () => ({ ...this.c.start?.info_plist });
     h.serverClock = () => Date.now() + this.serverAhead;
     h.answer = (sent) => this.answer(sent);
     h.native.getInstallReferrers = async () => {

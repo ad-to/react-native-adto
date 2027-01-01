@@ -23,6 +23,7 @@ export type NativeAdto = {
   clearPasteboard(): Promise<boolean>;
   pasteboardChangeCount(): Promise<number | null>;
   getUrlSchemes(): Promise<string[]>;
+  getAdReportEndpoints(): Promise<Record<string, string> | null>;
   getDomainVerification(): Promise<Record<string, string> | null>;
   getAppInfo(): Promise<AppInfo | null>;
   getDeviceInfo(): Promise<DeviceInfo | null>;
@@ -166,6 +167,12 @@ export const native = {
     return typeof v === 'number' ? v : null;
   },
   urlSchemes: async () => ((await call('getUrlSchemes', [])) ?? []).filter((s): s is string => typeof s === 'string'),
+  /** iOS: the texts under Apple's two Info.plist keys for copies of ad
+   *  reports. Null when they could not be read. */
+  adReportEndpoints: async () => {
+    const raw = await call('getAdReportEndpoints', null);
+    return raw && Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === 'string'));
+  },
   domainVerification: () => call('getDomainVerification', null),
   appInfo: () => call('getAppInfo', null),
   deviceInfo: () => call('getDeviceInfo', null),

@@ -17,6 +17,12 @@ export type AdtoSdkConfig = {
   /** Whether to read the Apple Ads attribution token (iOS): the dashboard's
    *  Apple Ads switch. True when the server does not say. */
   appleAdsToken: boolean;
+  /** Whether the account wants Apple's ad reports (iOS). True when the server
+   *  does not say. */
+  appleAdReports: boolean;
+  /** The address that the app's Info.plist should name for Apple's ad reports
+   *  (iOS). Null until their setup has begun. Only for the hint to the developer. */
+  appleAdReportsEndpoint: string | null;
   /** The first-launch pasteboard read; null leaves it to the platform default. */
   readClipboardOnInstall: boolean | null;
   iosTapToStore: boolean;
@@ -39,6 +45,8 @@ export function parseSdkConfig(j: Json): AdtoSdkConfig {
     fbAppId: str(j, 'fb_app_id'),
     oemStoreReferrers: bool(j, 'oem_store_referrers') ?? true,
     appleAdsToken: bool(j, 'apple_ads_token') ?? true,
+    appleAdReports: bool(j, 'apple_ad_reports') ?? true,
+    appleAdReportsEndpoint: str(j, 'apple_ad_reports_endpoint'),
     readClipboardOnInstall: bool(j, 'read_clipboard_on_install'),
     iosTapToStore: bool(j, 'ios_tap_to_store') ?? false,
     iosAppScheme: str(j, 'ios_app_scheme'),
@@ -58,6 +66,8 @@ export function sdkConfigToJson(c: AdtoSdkConfig): Json {
     fb_app_id: c.fbAppId,
     oem_store_referrers: c.oemStoreReferrers,
     apple_ads_token: c.appleAdsToken,
+    apple_ad_reports: c.appleAdReports,
+    apple_ad_reports_endpoint: c.appleAdReportsEndpoint,
     read_clipboard_on_install: c.readClipboardOnInstall,
     ios_tap_to_store: c.iosTapToStore,
     ios_app_scheme: c.iosAppScheme,

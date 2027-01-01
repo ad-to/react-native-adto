@@ -51,6 +51,11 @@ describe('the iOS module', () => {
     expect(read).not.toContain('encoding: .utf8');
   });
 
+  // The SDK asks for them by this name; without it the install says nothing.
+  it("reads where Apple's ad reports go", () => {
+    expect(definition('getAdReportEndpoints')).toContain('AdtoDevice.adReportEndpoints()');
+  });
+
   // On iOS 16+ reading another app's pasteboard waits for the user to answer
   // the paste alert, and blocks the thread it runs on. On the main queue that
   // froze the app's UI until the alert was answered; the read runs on a

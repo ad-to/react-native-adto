@@ -5,7 +5,8 @@
  *  - iOS: `applinks:<host>` in the Associated Domains entitlement for every
  *    link host (Universal Links), and the app's URL scheme in
  *    `CFBundleURLTypes` (scheme links: the interstitial's Open button, the
- *    desktop QR page);
+ *    desktop QR page). With `appleAdReports` also the two keys that let Apple
+ *    send copies of its ad reports to AdTo;
  *  - Android: an `android:autoVerify="true"` https intent filter on the main
  *    activity for every link host (App Links), and one for the scheme.
  *
@@ -25,9 +26,12 @@ export type AdtoPluginProps = {
   scheme?: string;
   /** Also the test environment's host, `t-<username>.<rootDomain>`. Default false. */
   testEnvironment?: boolean;
+  /** iOS: also have Apple send copies of its ad reports to AdTo, with the two
+   *  Info.plist keys for that. Default false. */
+  appleAdReports?: boolean;
 };
 
-export type ResolvedProps = { hosts: string[]; scheme: string | null };
+export type ResolvedProps = { hosts: string[]; scheme: string | null; appleAdReports: boolean };
 
 // The server's username rule (apps/worker/src/bootstrap.ts USERNAME_RE).
 const USERNAME_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
@@ -40,7 +44,7 @@ export function resolveProps(props: unknown): ResolvedProps {
     throw new Error('react-native-adto: the plugin needs options, e.g. ["react-native-adto", { "username": "acme", "scheme": "acme" }]');
   }
   const p = props as Record<string, unknown>;
-  const known = ['username', 'rootDomain', 'linkDomains', 'scheme', 'testEnvironment'];
+  const known = ['username', 'rootDomain', 'linkDomains', 'scheme', 'testEnvironment', 'appleAdReports'];
   const unknown = Object.keys(p).filter((k) => !known.includes(k));
   if (unknown.length)
     throw new Error(`react-native-adto: unknown option ${unknown.map((k) => `"${k}"`).join(', ')}; the options are ${known.join(', ')}`);
@@ -55,6 +59,8 @@ export function resolveProps(props: unknown): ResolvedProps {
   const domains = ((p.linkDomains as unknown[] | undefined) ?? []).map((d) => host(d, 'linkDomains'));
   if (p.testEnvironment != null && typeof p.testEnvironment !== 'boolean')
     throw new Error('react-native-adto: "testEnvironment" must be true or false');
+  if (p.appleAdReports != null && typeof p.appleAdReports !== 'boolean')
+    throw new Error('react-native-adto: "appleAdReports" must be true or false');
   let scheme: string | null = null;
   if (p.scheme != null) {
     scheme = typeof p.scheme === 'string' ? p.scheme.trim().toLowerCase().replace(/:\/*$/, '') : '';
@@ -65,7 +71,7 @@ export function resolveProps(props: unknown): ResolvedProps {
     }
   }
   const hosts = [`${username}.${root}`, ...(p.testEnvironment ? [`t-${username}.${root}`] : []), ...domains];
-  return { hosts: [...new Set(hosts)], scheme };
+  return { hosts: [...new Set(hosts)], scheme, appleAdReports: p.appleAdReports === true };
 }
 
 function host(value: unknown, option: string): string {
@@ -103,6 +109,44 @@ export function withUrlScheme<T extends Record<string, unknown>>(infoPlist: T, s
   const types = Array.isArray(infoPlist.CFBundleURLTypes) ? (infoPlist.CFBundleURLTypes as UrlType[]) : [];
   if (types.some((t) => (t.CFBundleURLSchemes ?? []).some((s) => s.toLowerCase() === scheme))) return infoPlist;
   return { ...infoPlist, CFBundleURLTypes: [...types, { CFBundleURLSchemes: [scheme] }] };
+}
+
+const AD_REPORT_ADDRESS = 'https://adto.app';
+/** Each key is for one of Apple's two frameworks and takes one address. */
+const AD_REPORT_KEYS = { NSAdvertisingAttributionReportEndpoint: 'SKAdNetwork', AttributionCopyEndpoint: 'AdAttributionKit' };
+
+type KeyState = 'empty' | 'adto' | 'other';
+
+/** Whose address is under [key]. The SDK has the same rule
+ *  (src/internal/adReportEndpoint.ts). A value that is no text is not ours. */
+function adReportKeyState(infoPlist: Record<string, unknown>, key: string): KeyState {
+  const value = infoPlist[key];
+  if (value == null || (typeof value === 'string' && value.trim() === '')) return 'empty';
+  return typeof value === 'string' && [AD_REPORT_ADDRESS, `${AD_REPORT_ADDRESS}/`].includes(value.toLowerCase()) ? 'adto' : 'other';
+}
+
+/**
+ * Write AdTo's address under each of the two keys that has none. Another
+ * address stays, and the other key is written all the same: the keys belong to
+ * two frameworks of Apple, so that takes nothing from the other tool.
+ */
+export function withAdReportEndpoints<T extends Record<string, unknown>>(infoPlist: T): T {
+  const empty = Object.keys(AD_REPORT_KEYS).filter((key) => adReportKeyState(infoPlist, key) === 'empty');
+  return { ...infoPlist, ...Object.fromEntries(empty.map((key) => [key, AD_REPORT_ADDRESS])) };
+}
+
+/** One warning for each key that [withAdReportEndpoints] leaves to another address. */
+export function adReportWarnings(infoPlist: Record<string, unknown>): string[] {
+  return Object.entries(AD_REPORT_KEYS)
+    .filter(([key]) => adReportKeyState(infoPlist, key) === 'other')
+    .map(
+      ([key, framework]) =>
+        `appleAdReports: Info.plist already has another address in ${key}, so AdTo does not get Apple's ad reports from ${framework}. ` +
+        'The plugin left it as it is, and cannot know which tool gets these reports now. ' +
+        `To send them to AdTo, set "${key}": "${AD_REPORT_ADDRESS}" under ios.infoPlist in your app config ` +
+        '(without Expo prebuild: in Info.plist itself), and remove the setting that writes the other address. ' +
+        'That stops the reports to the other tool.',
+    );
 }
 
 // ---- Android ----

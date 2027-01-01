@@ -19,7 +19,14 @@ export class CaseFailure extends Error {
   override name = 'CaseFailure';
 }
 
-export type Start = { setup?: string; files?: Json; answers?: Json; referrers?: Json; server_ahead?: string };
+export type Start = {
+  setup?: string;
+  files?: Json;
+  answers?: Json;
+  referrers?: Json;
+  server_ahead?: string;
+  info_plist?: Record<string, string>;
+};
 export type BehaviourCase = {
   id: string;
   topic: string;
@@ -169,6 +176,7 @@ const referrers = object(
   },
   ['stores'],
 );
+const infoPlist = object({ NSAdvertisingAttributionReportEndpoint: string, AttributionCopyEndpoint: string });
 const click = object({ url: string, slug: string, username: string, in_app: bool, resolved: bool });
 const requests = list(
   object(
@@ -292,7 +300,7 @@ export function checkFile(json: unknown): BehaviourFile {
             source: list(string),
             platforms: list(oneOf('android', 'ios')),
             native_only: string,
-            start: object({ setup: oneOf(...setups), files, answers, referrers, server_ahead: offset }),
+            start: object({ setup: oneOf(...setups), files, answers, referrers, server_ahead: offset, info_plist: infoPlist }),
             steps: list(step),
           },
           ['id', 'topic', 'about', 'source', 'steps'],

@@ -81,6 +81,7 @@ option fails the build.
 | `linkDomains` | Your custom link domains, e.g. `["go.acme.com"]`. |
 | `scheme` | The app's URL scheme, as on the dashboard's Apps page. |
 | `testEnvironment` | `true` also adds `t-<username>.<rootDomain>`, the [test environment](#testing)'s host. |
+| `appleAdReports` | `true` also writes the lines for [Apple's ad reports](#apples-ad-reports) into `Info.plist`. Off by default. |
 
 **Bare React Native:** turn on the Associated Domains capability in Xcode with
 `applinks:YOUR_USERNAME.adto.app` (and each custom domain), and add this to the main activity in
@@ -416,6 +417,35 @@ privacy manifest is bundled. On Android the library adds two permissions that sh
 `ACCESS_NETWORK_STATE` and Huawei AppGallery's `GET_COMMON_DATA`. What to declare in the App
 Store and Play Store forms:
 [Device data and privacy](https://docs.adto.app/sdk/device-data-and-privacy/).
+
+## Apple's ad reports
+
+Apple can send you copies of the reports that ad networks get about your installs, from SKAdNetwork
+and AdAttributionKit. To have them sent to AdTo, the app's `Info.plist` has to name AdTo's address.
+
+**Expo:** turn on the plugin option and run `expo prebuild`:
+
+```json
+["react-native-adto", { "username": "acme", "scheme": "acme", "appleAdReports": true }]
+```
+
+**Bare React Native:** add these lines to your target's `Info.plist`, at the top level:
+
+```xml
+<key>NSAdvertisingAttributionReportEndpoint</key>
+<string>https://adto.app</string>
+<key>AttributionCopyEndpoint</key>
+<string>https://adto.app</string>
+```
+
+- **Each key takes one address.** When another tool's address is there, the plugin leaves it and
+  prints a warning. To replace it, set the key to `https://adto.app` under `ios.infoPlist` in your
+  app config. That stops the reports to that tool.
+- **Apple sends nothing until the app has set its conversion value once.** This SDK does not do that
+  yet, so for now another SDK or your own code has to.
+- **The SDK can tell you when the lines are missing.** When you have begun the setup in the
+  dashboard, it prints them once in each launch with `enableDebugLogging: true`, and
+  `diagnostics()` lists them.
 
 ## Testing
 
