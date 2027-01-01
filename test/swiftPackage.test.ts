@@ -37,6 +37,7 @@ describe('the Swift package', () => {
   it('links the frameworks the podspec links', () => {
     const podspec = quoted(read('ios/Adto.podspec'), /s\.weak_frameworks\s*=.*/);
     expect(podspec).toEqual(['AdServices']);
+    expect(read('ios/Adto.podspec')).not.toMatch(/^\s*s\.(?:ios\.)?(?:frameworks|libraries)\b/m);
     expect(quoted(read('Package.swift'), /linkerSettings: \[[^\]]*\]/)).toEqual(podspec);
   });
 
