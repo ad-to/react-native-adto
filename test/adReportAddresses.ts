@@ -35,6 +35,8 @@ export const OTHER_ADDRESSES = [
   'https://example.com#.adto.app',
   'https://adto.app@example.com',
   'https://adto.app:443@example.com',
+  'https://user@adto.app',
+  'https://adto.app:44a',
   'https://.adto.app',
   'x https://adto.app',
   'https://adto.app x',

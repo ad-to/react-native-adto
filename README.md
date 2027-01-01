@@ -430,7 +430,7 @@ and AdAttributionKit. To have them sent to AdTo, the app's `Info.plist` has to n
 ```
 
 Turning the option off again removes the lines only when `expo prebuild` makes the `ios` folder anew.
-Newer Expo versions do that by default. With an older one, run `expo prebuild --clean`.
+Newer Expo versions do that by default, unless you pass `--no-clean`. With an older one, run `expo prebuild --clean`.
 
 **Bare React Native:** add these lines to your target's `Info.plist`, at the top level:
 
