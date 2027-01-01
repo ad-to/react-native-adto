@@ -96,7 +96,8 @@ for the link that `onLinkClick` had delivered, act in `onLinkClick` itself or aw
   failed and is to be repeated, new events now wait for the next 30-second send. `flush()` still
   sends at once.
 - **A link that arrived while the SDK was starting was lost.** It is now delivered after the
-  launch link.
+  launch link. Not covered: on Android, React Native itself drops a second link that comes before
+  the app's JavaScript runs, usually within the first second of a cold start.
 - **A listener missed the launch link when the app also called `getInitialLink()` early.** While
   the SDK starts, `getInitialLink()` now waits for the start to take the link in, so listeners
   get it too.
