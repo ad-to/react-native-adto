@@ -8,3 +8,5 @@ example/.expo/
 example/.env
 *.tgz
 .DS_Store
+.build/
+.swiftpm/

@@ -10,8 +10,8 @@
 
 [![npm](https://img.shields.io/npm/v/react-native-adto?label=react-native-adto&style=flat-square)](https://www.npmjs.com/package/react-native-adto)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
-![Expo SDK 57 and 58](https://img.shields.io/badge/Expo-SDK%2057%20%7C%2058-000020?style=flat-square&logo=expo&logoColor=white)
-![React Native 0.86 to 0.88](https://img.shields.io/badge/React%20Native-0.86%20to%200.88-61DAFB?style=flat-square&logo=react&logoColor=white)
+![Expo SDK 57 to 59](https://img.shields.io/badge/Expo-SDK%2057%20to%2059-000020?style=flat-square&logo=expo&logoColor=white)
+![React Native 0.86 to 0.89](https://img.shields.io/badge/React%20Native-0.86%20to%200.89-61DAFB?style=flat-square&logo=react&logoColor=white)
 ![iOS 16.4+](https://img.shields.io/badge/iOS-16.4%2B-000000?style=flat-square&logo=apple&logoColor=white)
 ![Android 7+](https://img.shields.io/badge/Android-7%2B%20%28API%2024%29-3DDC84?style=flat-square&logo=android&logoColor=white)
 [![Documentation](https://img.shields.io/badge/Docs-docs.adto.app-141414?style=flat-square)](https://docs.adto.app/react-native/)
@@ -37,7 +37,7 @@ npx expo install react-native-adto
 
 You need:
 
-- Expo SDK 57 or 58, or React Native 0.86 to 0.88 with
+- Expo SDK 57 to 59, or React Native 0.86 to 0.89 with
   [Expo modules](https://docs.expo.dev/bare/installing-expo-modules/) (`npx install-expo-modules`
   in a bare app).
 - iOS 16.4+ and Android 7+ (API 24).
