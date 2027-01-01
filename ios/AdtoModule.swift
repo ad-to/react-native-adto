@@ -32,6 +32,7 @@ public class AdtoModule: Module {
     AsyncFunction("clearPasteboard") { () -> Bool in AdtoDevice.clearPasteboard() }.runOnQueue(.main)
     AsyncFunction("pasteboardChangeCount") { () -> Int in AdtoDevice.pasteboardChangeCount() }.runOnQueue(.main)
     AsyncFunction("getUrlSchemes") { () -> [String] in AdtoDevice.urlSchemes() }
+    AsyncFunction("getAdReportEndpoints") { () -> [String: String]? in AdtoDevice.adReportEndpoints() }
 
     // Android only.
     AsyncFunction("getCarrierInfo") { () -> [String: Any]? in nil }

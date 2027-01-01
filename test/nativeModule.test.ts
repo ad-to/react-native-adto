@@ -1,5 +1,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { adReportEndpoint } from '../src/internal/adReportEndpoint';
 
 /**
  * What the native modules (ios/AdtoModule.swift, AdtoModule.kt) must keep,
@@ -49,6 +50,19 @@ describe('the iOS module', () => {
     const read = definition('readState');
     expect(read).toContain('String(decoding: try Data(contentsOf: url), as: UTF8.self)');
     expect(read).not.toContain('encoding: .utf8');
+  });
+
+  // The SDK asks for them by this name; without it the install says nothing.
+  it("reads where Apple's ad reports go", () => {
+    expect(definition('getAdReportEndpoints')).toContain('AdtoDevice.adReportEndpoints()');
+  });
+
+  // The config plugin leaves a number or a list as another address, so the
+  // SDK does not call that key missing.
+  it("keeps a key for Apple's ad reports whose value is no text, as another address", () => {
+    const device = readFileSync(join(__dirname, '..', 'ios/Shared/AdtoDevice.swift'), 'utf8');
+    expect(device).toContain('.mapValues { $0 as? String ?? "not a text" }');
+    expect(adReportEndpoint({ AttributionCopyEndpoint: 'not a text' })).toBe('other');
   });
 
   // On iOS 16+ reading another app's pasteboard waits for the user to answer

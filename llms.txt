@@ -91,7 +91,7 @@ The iOS privacy manifest declares everything the SDK can send, all of it linked 
 |---|---|---|
 | `initialize` | `initialize(config: AdtoConfig): Promise<void>` | Reads the SDK's state, registers the install on the first launch (once per install), reports the link that opened the app and listens for links (one that arrives while the SDK starts is delivered after the launch link). Resolves once the launch link is on its way, without waiting for its details, and, on the first launch, after the install registration's first try. A launch with no saved app settings waits up to 2.5 seconds for them; a later answer is still saved. A registration try that fails is tried again later in the session (after a wait, 30 s and then longer; after a failed connection also when the app comes back to the foreground or once a queued event goes through, while a server's 5xx, 408 or 429 keeps the waits and a longer `Retry-After`) and on later launches, until the install is 14 days old; a retry says why the try before it failed, in `previous_error`. A second call rejects; a failed call can be retried. A call during a `dispose()` waits for it, and rejects if `dispose()` is called again meanwhile. |
 | `dispose` | `dispose(): Promise<void>` | Stops listening and the install retries, and flushes once (which can wait for a send already on its way or an install try, as `flush` does); queued events stay on disk. During a start it ends that start: its `initialize` resolves and the SDK is off. `initialize` can be called again at once, as React's StrictMode does. |
-| `diagnostics` | `diagnostics(): Promise<AdtoDiagnostics>` | Compares this build with the dashboard's record: bundle ID or package, the iOS URL scheme in `CFBundleURLTypes`, Android App Links verification of each link host, the key's environment. Never blocks the SDK. |
+| `diagnostics` | `diagnostics(): Promise<AdtoDiagnostics>` | Compares this build with the dashboard's record: bundle ID or package, the iOS URL scheme in `CFBundleURLTypes`, the lines for Apple's ad reports in `Info.plist` once their setup has begun, Android App Links verification of each link host, the key's environment. Never blocks the SDK. |
 
 ## Links that open the app
 
@@ -227,7 +227,7 @@ A null platform URL on `AdtoLink` leaves that link-level override unset. A null 
 
 ## App settings
 
-`AdtoSdkConfig` (the dashboard's settings, as `diagnostics()` returns them): `appId`, `fbAppId`, `oemStoreReferrers`, `appleAdsToken` (the Apple Ads switch, `true` when the server does not say), `readClipboardOnInstall`, `iosTapToStore`, `iosAppScheme`, `androidAppScheme`, `iosBundleId`, `androidPackage`, `linkHosts`, `username`, `environment`, `cacheSeconds`.
+`AdtoSdkConfig` (the dashboard's settings, as `diagnostics()` returns them): `appId`, `fbAppId`, `oemStoreReferrers`, `appleAdsToken` (the Apple Ads switch, `true` when the server does not say), `appleAdReports` (whether the account wants Apple's ad reports on iOS, `true` when the server does not say), `appleAdReportsEndpoint` (the address that `Info.plist` should name for them, `null` until their setup has begun; only for the hint to the developer), `readClipboardOnInstall`, `iosTapToStore`, `iosAppScheme`, `androidAppScheme`, `iosBundleId`, `androidPackage`, `linkHosts`, `username`, `environment`, `cacheSeconds`.
 
 `AdtoDiagnostics`: `serverConfig` (null when the server could not be reached), `warnings` (`string[]`), `ok`.
 

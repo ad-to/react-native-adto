@@ -34,6 +34,7 @@ import {
   timezoneOffset,
   utcOffsetMinutes,
 } from './internal/environment';
+import { adReportEndpoint, adReportHint } from './internal/adReportEndpoint';
 import { attributionTokenResetsConversionValues } from './internal/attributionToken';
 import { type EventSendOutcome, EventQueue, type QueuedEvent } from './internal/eventQueue';
 import { deviceReadTimeoutMs } from './internal/deviceReads';
@@ -151,6 +152,8 @@ type Answer = { status: number; headers: { get(name: string): string | null }; t
  *  device id and hardware too, which on Android get the install referrer's
  *  longer wait): 1.5 s each, concurrently. */
 const AUX_TIMEOUT_MS = 1500;
+/** The Info.plist is in memory already, so its read never needs longer. */
+const INFO_PLIST_TIMEOUT_MS = 500;
 /** The AdServices token (Branch's dispatch_group_wait). */
 const ASA_TIMEOUT_MS = 500;
 /** The pasteboard read: iOS 16+ blocks it on the alert the user answers. */
@@ -1267,8 +1270,10 @@ export class AdtoSdk {
 
   private async readSdkConfig(): Promise<void> {
     const cached = await this.sdkConfig.load();
+    const isFresh = this.sdkConfig.isFresh(this.deps.now());
+    if (isFresh) void this.hintAdReports(cached);
     // Collection off: the cached settings only, no request.
-    if (!this.sdkState.enabled || this.sdkConfig.isFresh(this.deps.now())) return;
+    if (!this.sdkState.enabled || isFresh) return;
     const fetched = this.fetchSdkConfig();
     // Without a cache the start waits, but not for long: the request runs on.
     if (cached == null) await withTimeout(fetched, SETTINGS_WAIT_MS).catch(() => {});
@@ -1288,6 +1293,7 @@ export class AdtoSdk {
       const config = parseSdkConfig(json as Json);
       // Collection may have gone off while the answer was on its way.
       if (!stillWanted()) return null;
+      void this.hintAdReports(config);
       await this.sdkConfig.save(config, this.deps.now());
       return config;
     } catch (e) {
@@ -1295,6 +1301,38 @@ export class AdtoSdk {
       return null;
     }
   }
+
+  /** What the Info.plist has for Apple's copies of its ad reports. Null on
+   *  Android, and when it could not be read. */
+  private async readAdReportEndpoints(): Promise<Record<string, string> | null> {
+    if (!this.isIOS) return null;
+    return (await guard(() => native.adReportEndpoints(), INFO_PLIST_TIMEOUT_MS)) ?? null;
+  }
+
+  /** What is missing for Apple's ad reports, for an account that has begun
+   *  their setup. Null when nothing is, or nobody knows. */
+  private async adReportsHint(server: AdtoSdkConfig | null): Promise<string | null> {
+    if (!server?.appleAdReports || !server.appleAdReportsEndpoint?.trim()) return null;
+    const keys = await this.readAdReportEndpoints();
+    return keys && adReportHint(keys);
+  }
+
+  /** Logs [adReportsHint], for settings that are new in this launch. Nobody
+   *  waits for it. */
+  private async hintAdReports(server: AdtoSdkConfig | null): Promise<void> {
+    if (!this.config?.debug || this.adReportsHinted) return;
+    const hint = await this.adReportsHint(server);
+    if (hint) this.logAdReportsHint(hint);
+  }
+
+  /** Once in a launch, whoever asks. */
+  private logAdReportsHint(hint: string): void {
+    if (!this.config?.debug || this.adReportsHinted) return;
+    this.adReportsHinted = true;
+    this.log(hint);
+  }
+
+  private adReportsHinted = false;
 
   /**
    * Compare this build with the dashboard's record of the app: bundle ID or
@@ -1350,6 +1388,11 @@ export class AdtoSdk {
       }
     }
     for (const w of warnings) this.log(`Diagnostics: ${w}`);
+    const adReports = await this.adReportsHint(server);
+    if (adReports) {
+      warnings.push(adReports);
+      this.logAdReportsHint(adReports);
+    }
     return { serverConfig: server, warnings, ok: warnings.length === 0 };
   }
 
@@ -1923,19 +1966,23 @@ export class AdtoSdk {
     const wantsAsa = this.wantsAppleAdsToken(config);
     const asaP = wantsAsa ? this.readAppleAdsToken(config, state) : Promise.resolve(null);
 
-    const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken] = await Promise.all([
-      appInfoP,
-      deviceIdP,
-      hardwareP,
-      networkP,
-      referrerP,
-      webUaP,
-      displayP,
-      metaP,
-      clipboardP,
-      adIdP,
-      asaP,
-    ]);
+    const adReportEndpointsP = this.readAdReportEndpoints();
+
+    const [appInfo, deviceId, hardware, network, referrerRead, webUserAgent, display, meta, clipboard, adId, asaToken, adReports] =
+      await Promise.all([
+        appInfoP,
+        deviceIdP,
+        hardwareP,
+        networkP,
+        referrerP,
+        webUaP,
+        displayP,
+        metaP,
+        clipboardP,
+        adIdP,
+        asaP,
+        adReportEndpointsP,
+      ]);
     if (deviceId) this.lastDeviceId ??= deviceId;
     const tier = deviceTier ? hardware : null;
     const referrer = referrerRead.result;
@@ -2038,6 +2085,7 @@ export class AdtoSdk {
       asa.wanted = wantsAsa && this.wantsAppleAdsToken(config);
       asa.sent = asa.wanted && !!asaToken;
       put('asa_token', asa.wanted ? asaToken : null);
+      put('apple_ad_reports_endpoint', adReports && adReportEndpoint(adReports));
       put('ad_id', adId && !adId.limited ? adId.id : null);
       put('ad_tracking_limited', adId ? (adId.limited ?? false) : null);
       return b;
